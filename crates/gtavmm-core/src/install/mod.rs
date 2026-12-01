@@ -3864,9 +3864,11 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"old mod");
         assert!(!recycle.exists());
         let status: String = conn
-            .query_row("SELECT status FROM installed_mod WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT status FROM installed_mod WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(status, "active");
     }
@@ -3920,9 +3922,11 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), b"original");
         assert!(!recycle.exists());
         let status: String = conn
-            .query_row("SELECT status FROM installed_mod WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT status FROM installed_mod WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(status, "active");
     }
