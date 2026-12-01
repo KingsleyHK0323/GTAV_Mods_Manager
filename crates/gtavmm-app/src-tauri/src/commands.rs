@@ -687,6 +687,7 @@ fn install_mod_with_role_and_backup_impl(
         Err(gtavmm_core::CoreError::ForeignConflict { .. })
         | Err(gtavmm_core::CoreError::Database(_))
         | Err(gtavmm_core::CoreError::BackupUnavailable)
+        | Err(gtavmm_core::CoreError::UnbackedOverwriteForbidden { .. })
         | Ok(_) => {}
         Err(gtavmm_core::CoreError::InstallDatabaseRollbackFailed { database_error, .. })
             if matches!(
@@ -905,32 +906,32 @@ async fn request_backup_warning(
     let (title, body, question, ok, cancel) = match (zh, warning) {
         (true, BackupWarning::Settings) => (
             "關閉自動備份",
-            "既有目標檔案可能在沒有原檔副本的情況下被覆寫。安裝或重新安裝失敗或日後解除安裝模組時，原檔可能無法還原。",
+            "關閉後，安裝與重新安裝會拒絕覆寫既有目標或重裝時預計還原的檔案。重新安裝失敗後仍可能需要從回收站復原。",
             "確定關閉自動備份？", "關閉自動備份", "取消",
         ),
         (true, BackupWarning::Install { .. }) => (
             "不備份直接安裝",
-            "自動備份已關閉。既有目標檔案可能在沒有原檔副本的情況下被覆寫。安裝或重新安裝失敗或日後解除安裝模組時，原檔可能無法還原。",
+            "自動備份已關閉。安裝會拒絕覆寫既有目標；失敗時仍請檢查檔案狀態。",
             "繼續安裝？", "繼續安裝", "取消",
         ),
         (true, BackupWarning::Reinstall { .. }) => (
             "不備份直接重新安裝",
-            "自動備份已關閉。既有目標檔案可能在沒有原檔副本的情況下被覆寫。安裝或重新安裝失敗或日後解除安裝模組時，原檔可能無法還原。",
+            "自動備份已關閉。重新安裝會拒絕覆寫既有目標或預計還原的檔案；失敗後仍可能需要從回收站復原。",
             "繼續重新安裝？", "繼續重新安裝", "取消",
         ),
         (false, BackupWarning::Settings) => (
             "Turn off automatic backup",
-            "Existing target files may be overwritten without a copy. If installation or reinstallation fails or the mod is later uninstalled, the originals may not be recoverable.",
+            "When off, installation and reinstallation refuse existing targets and files expected to be restored during reinstall. A failed reinstall may still require recovery from the recycle bin.",
             "Turn off automatic backup?", "Turn off backup", "Cancel",
         ),
         (false, BackupWarning::Install { .. }) => (
             "Install without automatic backup",
-            "Automatic backup is off. Existing target files may be overwritten without a copy. If installation or reinstallation fails or the mod is later uninstalled, the originals may not be recoverable.",
+            "Automatic backup is off. Installation refuses existing targets. Check the file state if installation fails.",
             "Continue installing?", "Continue", "Cancel",
         ),
         (false, BackupWarning::Reinstall { .. }) => (
             "Reinstall without automatic backup",
-            "Automatic backup is off. Existing target files may be overwritten without a copy. If installation or reinstallation fails or the mod is later uninstalled, the originals may not be recoverable.",
+            "Automatic backup is off. Reinstallation refuses existing targets and files expected to be restored. A failure may still require recovery from the recycle bin.",
             "Continue reinstalling?", "Continue", "Cancel",
         ),
     };
@@ -2960,9 +2961,13 @@ fn reinstall_mod_with_optional_staging_impl(
         )
     }
     .and_then(gtavmm_core::install::InstallOutcome::require_success);
-    // OpenAI-Codex_v1_readiness: A paused backup must not trigger log cleanup.
-    if matches!(&result, Err(gtavmm_core::CoreError::BackupUnavailable)) {
-        return Err(gtavmm_core::CoreError::BackupUnavailable.to_string());
+    // OpenAI-Codex_app_architecture: Expected backup refusals must not trigger log cleanup.
+    if let Err(
+        error @ (gtavmm_core::CoreError::BackupUnavailable
+        | gtavmm_core::CoreError::UnbackedOverwriteForbidden { .. }),
+    ) = &result
+    {
+        return Err(error.to_string());
     }
     let result = result.map_err(|e| e.to_string());
     if let Err(reason) = &result {

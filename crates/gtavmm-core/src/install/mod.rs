@@ -186,8 +186,8 @@ fn rollback_target_key(path: &Path) -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
     pub auto_backup: bool,
-    /// Allows review and overwrite of existing files with no identified active owner.
-    /// Protected files and files identified as owned by another active mod cannot be overridden.
+    /// Allows review of existing files with no identified active owner. Protected
+    /// files, other active owners, and no-backup overwrites cannot be overridden.
     pub override_foreign_conflicts: bool,
 }
 
@@ -234,6 +234,30 @@ impl PageInstallMetadata {
     }
 }
 
+// OpenAI-Codex_quality_release: Preserve file identities needed by the old recycle snapshot.
+#[derive(Debug, PartialEq, Eq)]
+struct ReinstallFileMetadata {
+    id: i64,
+    target_path: String,
+    backup_path: Option<String>,
+    file_hash: String,
+}
+
+fn read_reinstall_file_metadata(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<Option<ReinstallFileMetadata>> {
+    let Some(id) = row.get::<_, Option<i64>>(offset)? else {
+        return Ok(None);
+    };
+    Ok(Some(ReinstallFileMetadata {
+        id,
+        target_path: row.get(offset + 1)?,
+        backup_path: row.get(offset + 2)?,
+        file_hash: row.get(offset + 3)?,
+    }))
+}
+
 // OpenAI-Codex_Source_Code: Preserve uncertainty from the original record.
 #[derive(Debug)]
 struct ReinstallPageMetadata {
@@ -246,6 +270,7 @@ struct ReinstallPageMetadata {
     category: Option<String>,
     notes: Option<String>,
     link: Option<String>,
+    files: Vec<ReinstallFileMetadata>,
 }
 
 fn capture_reinstall_page_metadata(
@@ -253,26 +278,34 @@ fn capture_reinstall_page_metadata(
     mod_id: i64,
     provider: &dyn crate::providers::ModeProvider,
 ) -> CoreResult<ReinstallPageMetadata> {
-    // OpenAI-Codex_app_architecture: Capture all fields in one SQLite snapshot.
-    let (mode, inferred, root, initial_status, details) = conn.query_row(
-        "SELECT mode, mode_inferred, install_path, status, category, notes, link FROM installed_mod WHERE id = ?1",
-        [mod_id],
-        |row| {
-            let mode: Option<String> = row.get(0)?;
-            let inferred: i64 = row.get(1)?;
-            let root: String = row.get(2)?;
-            let initial_status: String = row.get(3)?;
-            // Preserve workspace validation precedence if a detail has an invalid type.
-            let details: rusqlite::Result<_> = (|| {
-                Ok((
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                ))
-            })();
-            Ok((mode, inferred, root, initial_status, details))
-        },
-    )?;
+    // OpenAI-Codex_quality_release: Capture the parent and file rows in one statement.
+    let (mode, inferred, root, initial_status, details, files) = {
+        let mut statement = conn.prepare(
+            "SELECT m.mode, m.mode_inferred, m.install_path, m.status, m.category, m.notes, m.link, \
+                    f.id, f.target_path, f.backup_path, f.file_hash \
+             FROM installed_mod m LEFT JOIN installed_mod_file f ON f.installed_mod_id = m.id \
+             WHERE m.id = ?1 ORDER BY f.id",
+        )?;
+        let mut rows = statement.query([mod_id])?;
+        let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mode: Option<String> = row.get(0)?;
+        let inferred: i64 = row.get(1)?;
+        let root: String = row.get(2)?;
+        let initial_status: String = row.get(3)?;
+        // Preserve workspace validation precedence if a detail has an invalid type.
+        let details: rusqlite::Result<_> = (|| {
+            Ok((
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })();
+        let mut files = vec![read_reinstall_file_metadata(row, 7)];
+        while let Some(row) = rows.next()? {
+            files.push(read_reinstall_file_metadata(row, 7));
+        }
+        (mode, inferred, root, initial_status, details, files)
+    };
     if !matches!(inferred, 0 | 1) {
         return Err(CoreError::UnsupportedFormat {
             reason: "the recorded workspace inference flag is invalid".to_string(),
@@ -286,6 +319,12 @@ fn capture_reinstall_page_metadata(
         }
     }
     let (category, notes, link) = details?;
+    let files = files
+        .into_iter()
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
     Ok(ReinstallPageMetadata {
         mod_id,
         mode,
@@ -295,6 +334,7 @@ fn capture_reinstall_page_metadata(
         category,
         notes,
         link,
+        files,
     })
 }
 
@@ -304,11 +344,16 @@ fn ensure_reinstall_page_unchanged(
     metadata: &ReinstallPageMetadata,
     expected_status: &str,
 ) -> CoreResult<()> {
-    // OpenAI-Codex_app_architecture: Compare both groups in the same snapshot.
-    let (unchanged, details_unchanged): (bool, bool) = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND mode IS ?2 AND mode_inferred = ?3 AND install_path = ?4 AND status = ?5), \
-         EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND category IS ?6 AND notes IS ?7 AND link IS ?8)",
-        rusqlite::params![
+    // OpenAI-Codex_quality_release: Compare the parent and all old file rows together.
+    let (unchanged, details_unchanged, files) = {
+        let mut statement = conn.prepare(
+            "SELECT EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND mode IS ?2 AND mode_inferred = ?3 AND install_path = ?4 AND status = ?5), \
+                    EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND category IS ?6 AND notes IS ?7 AND link IS ?8), \
+                    f.id, f.target_path, f.backup_path, f.file_hash \
+             FROM (SELECT 1) LEFT JOIN installed_mod_file f ON f.installed_mod_id = ?1 \
+             ORDER BY f.id",
+        )?;
+        let mut rows = statement.query(rusqlite::params![
             metadata.mod_id,
             metadata.mode,
             metadata.inferred,
@@ -317,9 +362,16 @@ fn ensure_reinstall_page_unchanged(
             metadata.category,
             metadata.notes,
             metadata.link
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+        ])?;
+        let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let unchanged: bool = row.get(0)?;
+        let details_unchanged: bool = row.get(1)?;
+        let mut files = vec![read_reinstall_file_metadata(row, 2)];
+        while let Some(row) = rows.next()? {
+            files.push(read_reinstall_file_metadata(row, 2));
+        }
+        (unchanged, details_unchanged, files)
+    };
     if !unchanged {
         return Err(CoreError::UnsupportedFormat {
             reason: "the recorded workspace changed during reinstallation".to_string(),
@@ -329,6 +381,17 @@ fn ensure_reinstall_page_unchanged(
     if !details_unchanged {
         return Err(CoreError::UnsupportedFormat {
             reason: "the recorded mod details changed during reinstallation".to_string(),
+        });
+    }
+    let files: Vec<_> = files
+        .into_iter()
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    if files != metadata.files {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the recorded mod files changed during reinstallation".to_string(),
         });
     }
     Ok(())
@@ -851,6 +914,22 @@ fn observed_existing_targets(report: &ConflictReport) -> std::collections::HashS
         .collect()
 }
 
+// OpenAI-Codex_app_architecture: Refuse an unbacked overwrite before any game write.
+fn refuse_unbacked_existing_targets(plan: &ModPlan) -> CoreResult<()> {
+    for file in &plan.files {
+        match std::fs::symlink_metadata(&file.target) {
+            Ok(_) => {
+                return Err(CoreError::UnbackedOverwriteForbidden {
+                    path: file.target.clone(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 // OpenAI-Codex: Preserve new sources from the old active mod's removal.
 fn refuse_reinstall_sources_overlapping_old_paths(
     conn: &Connection,
@@ -1077,6 +1156,9 @@ fn install_with_expected_restores(
     }
     // OpenAI-Codex_v1_removal_review: Reject observed active owners before overwrite.
     refuse_active_owner_conflicts(&report)?;
+    if !options.auto_backup {
+        refuse_unbacked_existing_targets(plan)?;
+    }
     if report.requires_explicit_override() && !options.override_foreign_conflicts {
         return Ok(InstallOutcome::RequiresOverride(report));
     }
@@ -1727,6 +1809,9 @@ fn reinstall_impl(
     }
     // OpenAI-Codex_v1_removal_review: Reject observed active owners before overwrite.
     refuse_active_owner_conflicts(&report)?;
+    if !options.auto_backup {
+        refuse_unbacked_existing_targets(&plan)?;
+    }
     if report.requires_explicit_override() && !options.override_foreign_conflicts {
         return Ok(InstallOutcome::RequiresOverride(report));
     }
@@ -1740,6 +1825,23 @@ fn reinstall_impl(
             .query_map([mod_id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         drop(statement);
+        // OpenAI-Codex_app_architecture: Uninstall may restore an original onto a new target.
+        if !options.auto_backup && status != "disabled" {
+            let mut planned = BackupSlotIndex::default();
+            for target in &targets {
+                planned.insert(target.clone())?;
+            }
+            for (target, backup) in &old_targets {
+                if backup.is_none() {
+                    continue;
+                }
+                if let Some(planned_target) = planned.overlap(Path::new(target))? {
+                    return Err(CoreError::UnbackedOverwriteForbidden {
+                        path: planned_target.to_path_buf(),
+                    });
+                }
+            }
+        }
         // OpenAI-Codex_v1_removal_review: Preserve the old write set for owner preflight.
         let old_owner_targets: Vec<PathBuf> = old_targets
             .iter()
@@ -1894,11 +1996,12 @@ fn perform_writes(
             std::fs::create_dir_all(parent)?;
         }
 
-        // OpenAI-Codex_Source_Code: A post-analysis arrival was never approved for overwrite.
-        if tx_log
-            .observed_existing_targets
-            .as_ref()
-            .is_some_and(|observed| !observed.contains(&planned.target))
+        // OpenAI-Codex_app_architecture: Never overwrite without a backup, even after a race.
+        if !auto_backup
+            || tx_log
+                .observed_existing_targets
+                .as_ref()
+                .is_some_and(|observed| !observed.contains(&planned.target))
         {
             copy_to_new_target(&planned.source, &planned.target, tx_log)?;
             let hash = hash_file(&planned.target)?;
@@ -1909,29 +2012,24 @@ fn perform_writes(
         if planned.target.exists() {
             // OpenAI-Codex_Source_Code: Recheck the leaf; a later replacement remains possible.
             ensure_regular_overwrite_target(&planned.target)?;
-            if auto_backup {
-                // OpenAI-Codex_v1_readiness: Stop if a target appeared after preflight.
-                ensure_install_backup_available()?;
-                std::fs::create_dir_all(backup_root)?;
-                let backup_path = backup_root.join(format!("{index}.bak"));
-                // OpenAI-Codex_test_review: Reserve the slot without replacing an older backup.
-                let mut source = std::fs::File::open(&planned.target)?;
-                let permissions = source.metadata()?.permissions();
-                let mut backup = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&backup_path)?;
-                // A copy or permissions error can leave this new slot incomplete.
-                std::io::copy(&mut source, &mut backup)?;
-                backup.set_permissions(permissions)?;
-                tx_log.record(InstallAction::FileOverwritten {
-                    target: planned.target.clone(),
-                    backup: backup_path,
-                });
-            }
-            // If auto_backup is off, the user has explicitly opted out of the
-            // safety net (see the MVP spec's default-on warning requirement) — the
-            // pre-existing file is overwritten with no recorded original to restore.
+            // OpenAI-Codex_v1_readiness: Stop if a target appeared after preflight.
+            ensure_install_backup_available()?;
+            std::fs::create_dir_all(backup_root)?;
+            let backup_path = backup_root.join(format!("{index}.bak"));
+            // OpenAI-Codex_test_review: Reserve the slot without replacing an older backup.
+            let mut source = std::fs::File::open(&planned.target)?;
+            let permissions = source.metadata()?.permissions();
+            let mut backup = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup_path)?;
+            // A copy or permissions error can leave this new slot incomplete.
+            std::io::copy(&mut source, &mut backup)?;
+            backup.set_permissions(permissions)?;
+            tx_log.record(InstallAction::FileOverwritten {
+                target: planned.target.clone(),
+                backup: backup_path,
+            });
             std::fs::copy(&planned.source, &planned.target)?;
         } else {
             copy_to_new_target(&planned.source, &planned.target, tx_log)?;
@@ -2615,6 +2713,146 @@ mod tests {
         }
     }
 
+    // OpenAI-Codex_quality_release: Reinstall must preserve the old snapshot's file records.
+    #[test]
+    fn reinstall_rejects_tampering_with_old_file_records_and_keeps_snapshot_restorable() {
+        fn file_rows(conn: &Connection, mod_id: i64) -> Vec<(i64, String, Option<String>, String)> {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, target_path, backup_path, file_hash FROM installed_mod_file \
+                     WHERE installed_mod_id = ?1 ORDER BY id",
+                )
+                .unwrap();
+            let rows = statement
+                .query_map([mod_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        }
+
+        for action in ["delete", "id", "target", "backup", "hash", "extra"] {
+            let dir = tempfile::tempdir().unwrap();
+            let game = dir.path().join("game");
+            std::fs::create_dir(&game).unwrap();
+            let provider = crate::providers::LegacySpProvider::new(game.clone());
+            let old_source = write_source(dir.path(), "old.asi", b"old");
+            let new_source = write_source(dir.path(), "new.asi", b"new");
+            let plan = crate::mod_analyzer::classify(&old_source, &provider).unwrap();
+            let mut conn = crate::db::open_in_memory().unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id: old_id,
+                ..
+            } = install(
+                &mut conn,
+                "old",
+                &plan,
+                &game,
+                &dir.path().join("backup"),
+                InstallOptions::default(),
+                &old_source,
+            )
+            .unwrap()
+            else {
+                panic!("initial install failed")
+            };
+            conn.execute(
+                "UPDATE installed_mod SET mode = 'legacy-sp' WHERE id = ?1",
+                [old_id],
+            )
+            .unwrap();
+            let second_target = write_source(&game, "old2.asi", b"second");
+            conn.execute(
+                "INSERT INTO installed_mod_file (installed_mod_id, target_path, file_hash) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    old_id,
+                    second_target.to_string_lossy(),
+                    hash_file(&second_target).unwrap()
+                ],
+            )
+            .unwrap();
+            let old_files = file_rows(&conn, old_id);
+            let mutation = match action {
+                "delete" => {
+                    format!("DELETE FROM installed_mod_file WHERE installed_mod_id = {old_id}")
+                }
+                "id" => format!(
+                    "UPDATE installed_mod_file SET id = id + 10000 WHERE installed_mod_id = {old_id}"
+                ),
+                "target" => format!(
+                    "UPDATE installed_mod_file SET target_path = 'changed' WHERE installed_mod_id = {old_id}"
+                ),
+                "backup" => format!(
+                    "UPDATE installed_mod_file SET backup_path = 'changed' WHERE installed_mod_id = {old_id}"
+                ),
+                "hash" => format!(
+                    "UPDATE installed_mod_file SET file_hash = 'changed' WHERE installed_mod_id = {old_id}"
+                ),
+                _ => format!(
+                    "INSERT INTO installed_mod_file (installed_mod_id, target_path, file_hash) VALUES ({old_id}, 'extra', 'changed')"
+                ),
+            };
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER interfere_old_file AFTER UPDATE OF category ON installed_mod \
+                 WHEN NEW.id != {old_id} BEGIN {mutation}; END;"
+            ))
+            .unwrap();
+
+            let error = reinstall(
+                &mut conn,
+                old_id,
+                &new_source,
+                "v2",
+                &provider,
+                &game,
+                &dir.path().join("backup"),
+                &dir.path().join("recycle"),
+                InstallOptions::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, CoreError::UnsupportedFormat { reason } if reason == "the recorded mod files changed during reinstallation"),
+                "trigger case {action}: {error:?}"
+            );
+            assert_eq!(file_rows(&conn, old_id), old_files, "trigger case {action}");
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM installed_mod WHERE id != ?1",
+                    [old_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "trigger case {action}");
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM installed_mod WHERE id = ?1",
+                    [old_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "uninstalled", "trigger case {action}");
+            assert!(!game.join("new.asi").exists(), "trigger case {action}");
+
+            let entry_id: i64 = conn
+                .query_row(
+                    "SELECT id FROM recycle_bin_entry WHERE original_installed_mod_id = ?1",
+                    [old_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            crate::recycle_bin::restore(
+                &mut conn,
+                entry_id,
+                &game,
+                &dir.path().join("restore-backup"),
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(game.join("old.asi")).unwrap(), b"old");
+            assert_eq!(std::fs::read(game.join("old2.asi")).unwrap(), b"second");
+        }
+    }
+
     // OpenAI-Codex_Source_Code: Detect silent SQL refusal and modifications of either row.
     #[test]
     fn reinstall_rejects_ignored_or_tampered_details() {
@@ -3264,9 +3502,9 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"external file");
     }
 
-    // OpenAI-Codex_Source_Code: An observed, confirmed unowned target keeps its existing behavior.
+    // OpenAI-Codex_app_architecture: Confirmation cannot authorize an unbacked overwrite.
     #[test]
-    fn observed_existing_target_can_be_overwritten_when_requested() {
+    fn unbacked_install_refuses_existing_target_with_or_without_override() {
         let dir = tempfile::tempdir().unwrap();
         let game_root = dir.path().join("game");
         std::fs::create_dir(&game_root).unwrap();
@@ -3280,30 +3518,102 @@ mod tests {
             }],
         );
         let mut conn = crate::db::open_in_memory().unwrap();
+        for override_foreign_conflicts in [false, true] {
+            let result = install(
+                &mut conn,
+                "test",
+                &plan,
+                &game_root,
+                &dir.path().join("backup"),
+                InstallOptions {
+                    auto_backup: false,
+                    override_foreign_conflicts,
+                },
+                &source,
+            );
+            assert!(matches!(
+                result,
+                Err(CoreError::UnbackedOverwriteForbidden { path }) if path == target
+            ));
+            assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        }
+    }
+
+    // OpenAI-Codex_app_architecture: A later existing target blocks the whole plan.
+    #[test]
+    fn unbacked_install_checks_all_targets_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let first_source = write_source(dir.path(), "first.asi", b"first");
+        let second_source = write_source(dir.path(), "second.asi", b"second");
+        let first_target = game.join("first.asi");
+        let second_target = write_source(&game, "second.asi", b"original");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![
+                PlannedFile {
+                    source: first_source.clone(),
+                    target: first_target.clone(),
+                },
+                PlannedFile {
+                    source: second_source,
+                    target: second_target.clone(),
+                },
+            ],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
         let result = install(
             &mut conn,
             "test",
             &plan,
-            &game_root,
+            &game,
             &dir.path().join("backup"),
             InstallOptions {
                 auto_backup: false,
                 override_foreign_conflicts: true,
             },
-            &source,
+            &first_source,
         );
-        assert!(matches!(result, Ok(InstallOutcome::Success { .. })));
-        assert_eq!(std::fs::read(&target).unwrap(), b"payload");
+        assert!(matches!(
+            result,
+            Err(CoreError::UnbackedOverwriteForbidden { path }) if path == second_target
+        ));
+        assert!(!first_target.exists());
+        assert_eq!(std::fs::read(&second_target).unwrap(), b"original");
     }
 
-    // OpenAI-Codex_Source_Code: A later missing source must be found before the first overwrite.
+    // OpenAI-Codex_app_architecture: The writer refuses an observed target without backup.
     #[test]
-    fn unbacked_install_checks_all_sources_before_overwriting() {
+    fn unbacked_writer_uses_exclusive_creation_for_observed_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = write_source(dir.path(), "target.asi", b"original");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source,
+                target: target.clone(),
+            }],
+        );
+        let mut transaction = InstallTransaction::default();
+        transaction.set_observed_existing_targets([target.clone()].into_iter().collect());
+        let result = perform_writes(&plan, &dir.path().join("backup"), false, &mut transaction);
+        assert!(
+            matches!(result, Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(transaction.actions.is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    }
+
+    // OpenAI-Codex_Source_Code: A later missing source must be found before the first write.
+    #[test]
+    fn unbacked_install_checks_all_sources_before_writing() {
         let dir = tempfile::tempdir().unwrap();
         let game_root = dir.path().join("game");
         std::fs::create_dir(&game_root).unwrap();
         let source = write_source(dir.path(), "source.asi", b"payload");
-        let target = write_source(&game_root, "existing.asi", b"original");
+        let target = game_root.join("new.asi");
         let other_target = game_root.join("other.asi");
         let plan = ModPlan::new(
             ModFormat::Asi,
@@ -3337,7 +3647,7 @@ mod tests {
         assert!(
             matches!(result, Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
         );
-        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!target.exists());
         assert!(!other_target.exists());
         let after: i64 = conn
             .query_row("SELECT total_changes()", [], |row| row.get(0))
@@ -3390,9 +3700,9 @@ mod tests {
         }
     }
 
-    // OpenAI-Codex_Source_Code: A metadata failure cannot restore an unbacked overwrite.
+    // OpenAI-Codex_app_architecture: Refuse the original-loss scenario before writing.
     #[test]
-    fn page_metadata_failure_reports_unrecoverable_unbacked_overwrite() {
+    fn page_metadata_failure_cannot_overwrite_an_unbacked_original() {
         let dir = tempfile::tempdir().unwrap();
         let game_root = dir.path().join("game");
         std::fs::create_dir(&game_root).unwrap();
@@ -3424,12 +3734,197 @@ mod tests {
             &source,
             PageInstallMetadata::new("legacy-sp", None).unwrap(),
         );
-        assert!(matches!(result, Err(CoreError::Database(_))));
+        assert!(matches!(
+            result,
+            Err(CoreError::UnbackedOverwriteForbidden { path }) if path == target
+        ));
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM installed_mod", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    }
+
+    // OpenAI-Codex_app_architecture: A clean unbacked install remains available.
+    #[test]
+    fn unbacked_clean_install_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = game_root.join("new.asi");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source: source.clone(),
+                target: target.clone(),
+            }],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let result = install_with_page_metadata(
+            &mut conn,
+            "test",
+            &plan,
+            &game_root,
+            &dir.path().join("backup"),
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: false,
+            },
+            &source,
+            PageInstallMetadata::new("legacy-sp", None).unwrap(),
+        );
+        assert!(matches!(result, Ok(InstallOutcome::Success { .. })));
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
+        assert!(!dir.path().join("backup").exists());
+    }
+
+    // OpenAI-Codex_app_architecture: Roll back a newly created target on DB failure.
+    #[test]
+    fn unbacked_database_failure_removes_new_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = game_root.join("new.asi");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source: source.clone(),
+                target: target.clone(),
+            }],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_mode_update BEFORE UPDATE OF mode ON installed_mod \
+             BEGIN SELECT RAISE(ABORT, 'metadata update refused'); END;",
+        )
+        .unwrap();
+        let result = install_with_page_metadata(
+            &mut conn,
+            "test",
+            &plan,
+            &game_root,
+            &dir.path().join("backup"),
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: false,
+            },
+            &source,
+            PageInstallMetadata::new("legacy-sp", None).unwrap(),
+        );
+        assert!(matches!(result, Err(CoreError::Database(_))));
+        assert!(!target.exists());
+    }
+
+    // OpenAI-Codex_app_architecture: Refuse before uninstalling the old mod.
+    #[test]
+    fn unbacked_reinstall_refuses_existing_target_before_uninstall() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        let package = dir.path().join("package");
+        std::fs::create_dir(&game).unwrap();
+        std::fs::create_dir(&package).unwrap();
+        let target = write_source(&game, "mod.asi", b"old mod");
+        let source = write_source(&package, "mod.asi", b"new mod");
+        let provider = crate::providers::LegacySpProvider::new(game.clone());
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod(name, source_type, install_path, status, mode) \
+             VALUES('old', 'asi', ?1, 'active', 'legacy-sp')",
+            [game.to_str().unwrap()],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO installed_mod_file(installed_mod_id, target_path, file_hash) \
+             VALUES(?1, ?2, ?3)",
+            rusqlite::params![id, target.to_str().unwrap(), hash_file(&target).unwrap()],
+        )
+        .unwrap();
+        let recycle = dir.path().join("recycle");
+        let result = reinstall(
+            &mut conn,
+            id,
+            &source,
+            "v2",
+            &provider,
+            &game,
+            &dir.path().join("backup"),
+            &recycle,
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: true,
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(CoreError::UnbackedOverwriteForbidden { path }) if path == target
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old mod");
+        assert!(!recycle.exists());
+        let status: String = conn
+            .query_row("SELECT status FROM installed_mod WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "active");
+    }
+
+    // OpenAI-Codex_app_architecture: A missing target can be restored during uninstall.
+    #[test]
+    fn unbacked_reinstall_refuses_target_that_uninstall_would_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        let package = dir.path().join("package");
+        std::fs::create_dir(&game).unwrap();
+        std::fs::create_dir(&package).unwrap();
+        let target = game.join("mod.asi");
+        let saved = write_source(dir.path(), "original.bak", b"original");
+        let source = write_source(&package, "mod.asi", b"new mod");
+        let provider = crate::providers::LegacySpProvider::new(game.clone());
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod(name, source_type, install_path, status, mode) \
+             VALUES('old', 'asi', ?1, 'active', 'legacy-sp')",
+            [game.to_str().unwrap()],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO installed_mod_file(installed_mod_id, target_path, backup_path, file_hash) \
+             VALUES(?1, ?2, ?3, 'hash')",
+            rusqlite::params![id, target.to_str().unwrap(), saved.to_str().unwrap()],
+        )
+        .unwrap();
+        let recycle = dir.path().join("recycle");
+        let result = reinstall(
+            &mut conn,
+            id,
+            &source,
+            "v2",
+            &provider,
+            &game,
+            &dir.path().join("backup"),
+            &recycle,
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: true,
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(CoreError::UnbackedOverwriteForbidden { path }) if path == target
+        ));
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&saved).unwrap(), b"original");
+        assert!(!recycle.exists());
+        let status: String = conn
+            .query_row("SELECT status FROM installed_mod WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "active");
     }
 
     #[test]
@@ -6420,18 +6915,22 @@ mod tests {
                     override_foreign_conflicts: true,
                 },
                 &source,
-            )
-            .unwrap();
-            assert!(matches!(control, InstallOutcome::Success { .. }));
-            assert_eq!(std::fs::read(&safe_target).unwrap(), b"new payload");
+            );
             assert_eq!(std::fs::read(&recorded_backup).unwrap(), b"owner original");
             assert_eq!(std::fs::read(&owner_target).unwrap(), b"owner payload");
             if auto_backup {
+                assert!(matches!(control, Ok(InstallOutcome::Success { .. })));
+                assert_eq!(std::fs::read(&safe_target).unwrap(), b"new payload");
                 assert_eq!(
                     std::fs::read(new_backups.join("0.bak")).unwrap(),
                     b"safe original"
                 );
             } else {
+                assert!(matches!(
+                    control,
+                    Err(CoreError::UnbackedOverwriteForbidden { path }) if path == safe_target
+                ));
+                assert_eq!(std::fs::read(&safe_target).unwrap(), b"safe original");
                 assert!(!new_backups.exists());
             }
         }
@@ -7770,11 +8269,19 @@ mod tests {
                     override_foreign_conflicts: true,
                 },
                 &source_a,
-            )
-            .unwrap();
-            assert!(matches!(control, InstallOutcome::Success { .. }));
-            assert_eq!(std::fs::read(&target_a).unwrap(), b"new A");
-            assert_eq!(std::fs::read(&target_b).unwrap(), b"new B");
+            );
+            if auto_backup {
+                assert!(matches!(control, Ok(InstallOutcome::Success { .. })));
+                assert_eq!(std::fs::read(&target_a).unwrap(), b"new A");
+                assert_eq!(std::fs::read(&target_b).unwrap(), b"new B");
+            } else {
+                assert!(matches!(
+                    control,
+                    Err(CoreError::UnbackedOverwriteForbidden { path }) if path == target_a
+                ));
+                assert_eq!(std::fs::read(&target_a).unwrap(), b"original A");
+                assert_eq!(std::fs::read(&target_b).unwrap(), b"original B");
+            }
             assert_eq!(std::fs::read(&source_a).unwrap(), b"new A");
             assert_eq!(std::fs::read(&source_b).unwrap(), b"new B");
         }
