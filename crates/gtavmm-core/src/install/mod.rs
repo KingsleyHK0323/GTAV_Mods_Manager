@@ -84,9 +84,16 @@ pub enum InstallAction {
 #[derive(Debug, Default)]
 pub struct InstallTransaction {
     actions: Vec<InstallAction>,
+    // OpenAI-Codex_Source_Code: Only observed unowned files are eligible for overwrite.
+    observed_existing_targets: Option<std::collections::HashSet<PathBuf>>,
 }
 
 impl InstallTransaction {
+    // OpenAI-Codex_Source_Code: Retain the conflict-analysis snapshot for the writer.
+    fn set_observed_existing_targets(&mut self, targets: std::collections::HashSet<PathBuf>) {
+        self.observed_existing_targets = Some(targets);
+    }
+
     pub fn record(&mut self, action: InstallAction) {
         self.actions.push(action);
     }
@@ -225,6 +232,175 @@ impl PageInstallMetadata {
         };
         Some(Self { mode, category })
     }
+}
+
+// OpenAI-Codex_Source_Code: Preserve uncertainty from the original record.
+#[derive(Debug)]
+struct ReinstallPageMetadata {
+    mod_id: i64,
+    mode: Option<String>,
+    inferred: i64,
+    root: String,
+    initial_status: String,
+    // OpenAI-Codex_Source_Code: Retain historical details without enabling classification.
+    category: Option<String>,
+    notes: Option<String>,
+    link: Option<String>,
+}
+
+fn capture_reinstall_page_metadata(
+    conn: &Connection,
+    mod_id: i64,
+    provider: &dyn crate::providers::ModeProvider,
+) -> CoreResult<ReinstallPageMetadata> {
+    // OpenAI-Codex_app_architecture: Capture all fields in one SQLite snapshot.
+    let (mode, inferred, root, initial_status, details) = conn.query_row(
+        "SELECT mode, mode_inferred, install_path, status, category, notes, link FROM installed_mod WHERE id = ?1",
+        [mod_id],
+        |row| {
+            let mode: Option<String> = row.get(0)?;
+            let inferred: i64 = row.get(1)?;
+            let root: String = row.get(2)?;
+            let initial_status: String = row.get(3)?;
+            // Preserve workspace validation precedence if a detail has an invalid type.
+            let details: rusqlite::Result<_> = (|| {
+                Ok((
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })();
+            Ok((mode, inferred, root, initial_status, details))
+        },
+    )?;
+    if !matches!(inferred, 0 | 1) {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the recorded workspace inference flag is invalid".to_string(),
+        });
+    }
+    if let Some(ref recorded) = mode {
+        if provider.workspace_mode() != Some(recorded.as_str()) {
+            return Err(CoreError::UnsupportedFormat {
+                reason: "the selected provider does not match the recorded workspace".to_string(),
+            });
+        }
+    }
+    let (category, notes, link) = details?;
+    Ok(ReinstallPageMetadata {
+        mod_id,
+        mode,
+        inferred,
+        root,
+        initial_status,
+        category,
+        notes,
+        link,
+    })
+}
+
+// OpenAI-Codex_Source_Code: Detect changes to the captured historical identity.
+fn ensure_reinstall_page_unchanged(
+    conn: &Connection,
+    metadata: &ReinstallPageMetadata,
+    expected_status: &str,
+) -> CoreResult<()> {
+    // OpenAI-Codex_app_architecture: Compare both groups in the same snapshot.
+    let (unchanged, details_unchanged): (bool, bool) = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND mode IS ?2 AND mode_inferred = ?3 AND install_path = ?4 AND status = ?5), \
+         EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND category IS ?6 AND notes IS ?7 AND link IS ?8)",
+        rusqlite::params![
+            metadata.mod_id,
+            metadata.mode,
+            metadata.inferred,
+            metadata.root,
+            expected_status,
+            metadata.category,
+            metadata.notes,
+            metadata.link
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !unchanged {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the recorded workspace changed during reinstallation".to_string(),
+        });
+    }
+    // OpenAI-Codex_Source_Code: Do not silently discard concurrent detail edits.
+    if !details_unchanged {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the recorded mod details changed during reinstallation".to_string(),
+        });
+    }
+    Ok(())
+}
+
+// OpenAI-Codex_app_architecture: A reinstall must stay in its recorded game folder.
+fn ensure_reinstall_workspace_roots(
+    recorded_root: &Path,
+    game_root: &Path,
+    provider_root: &Path,
+) -> CoreResult<()> {
+    fn existing_root_identity(path: &Path) -> CoreResult<String> {
+        let identity = crate::lml_store::backup_guard_identity(path)?;
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.file_type().is_dir() {
+            return Err(CoreError::UnsupportedFormat {
+                reason: "a reinstallation game root is not a directory".to_string(),
+            });
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(CoreError::UnsupportedFormat {
+                    reason: "a reinstallation game root is a reparse point".to_string(),
+                });
+            }
+        }
+        Ok(identity)
+    }
+
+    let recorded = existing_root_identity(recorded_root)?;
+    let selected = existing_root_identity(game_root)?;
+    if recorded != selected {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the selected game root does not match the recorded installation root"
+                .to_string(),
+        });
+    }
+    if selected != existing_root_identity(provider_root)? {
+        return Err(CoreError::UnsupportedFormat {
+            reason: "the provider game root does not match the selected game root".to_string(),
+        });
+    }
+    Ok(())
+}
+
+// OpenAI-Codex_app_architecture: Share the core's page and root checks with App preflight.
+fn capture_checked_reinstall_page_metadata(
+    conn: &Connection,
+    mod_id: i64,
+    game_root: &Path,
+    provider: &dyn crate::providers::ModeProvider,
+) -> CoreResult<ReinstallPageMetadata> {
+    let metadata = capture_reinstall_page_metadata(conn, mod_id, provider)?;
+    ensure_reinstall_workspace_roots(Path::new(&metadata.root), game_root, provider.game_root())?;
+    Ok(metadata)
+}
+
+/// OpenAI-Codex_app_architecture: Check page and roots before an App confirmation or role lookup.
+///
+/// Returns the recorded root and mode from one metadata snapshot for comparison with
+/// the caller's snapshot. This is not a lock or authorization for later operations;
+/// ownership, source, and target checks still occur during reinstallation.
+pub fn check_reinstall_page_and_roots(
+    conn: &Connection,
+    mod_id: i64,
+    game_root: &Path,
+    provider: &dyn crate::providers::ModeProvider,
+) -> CoreResult<(String, Option<String>)> {
+    let metadata = capture_checked_reinstall_page_metadata(conn, mod_id, game_root, provider)?;
+    Ok((metadata.root, metadata.mode))
 }
 
 fn verify_page_install_metadata(
@@ -639,6 +815,42 @@ fn refuse_source_path_overlaps(
     Ok(())
 }
 
+// OpenAI-Codex_Source_Code: Check all payloads before an irreversible unbacked write.
+fn check_unbacked_sources_readable(plan: &ModPlan) -> CoreResult<()> {
+    for file in &plan.files {
+        // OpenAI-Codex_Source_Code: Refuse an observed special file before opening it.
+        if !std::fs::metadata(&file.source)?.is_file() {
+            return Err(CoreError::UnsupportedFormat {
+                reason: format!(
+                    "install source is not a regular file: {}",
+                    file.source.display()
+                ),
+            });
+        }
+        let mut source = std::fs::File::open(&file.source)?;
+        if !source.metadata()?.is_file() {
+            return Err(CoreError::UnsupportedFormat {
+                reason: format!(
+                    "install source is not a regular file: {}",
+                    file.source.display()
+                ),
+            });
+        }
+        std::io::copy(&mut source, &mut std::io::sink())?;
+    }
+    Ok(())
+}
+
+// OpenAI-Codex_Source_Code: Capture only paths actually seen during conflict analysis.
+fn observed_existing_targets(report: &ConflictReport) -> std::collections::HashSet<PathBuf> {
+    report
+        .foreign_conflicts
+        .iter()
+        .filter(|conflict| conflict.owner_mod_id.is_none())
+        .map(|conflict| conflict.path.clone())
+        .collect()
+}
+
 // OpenAI-Codex: Preserve new sources from the old active mod's removal.
 fn refuse_reinstall_sources_overlapping_old_paths(
     conn: &Connection,
@@ -776,6 +988,7 @@ pub fn install(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -804,6 +1017,7 @@ pub fn install_with_page_metadata(
         None,
         None,
         Some(page_metadata),
+        None,
     )
 }
 
@@ -820,6 +1034,7 @@ fn install_with_expected_restores(
     manual_operation: Option<&ManualDlcOperationToken>,
     preserved_mode: Option<&str>,
     page_metadata: Option<PageInstallMetadata>,
+    reinstall_page: Option<&ReinstallPageMetadata>,
 ) -> CoreResult<InstallOutcome> {
     // OpenAI-Codex: Shared protection for callers that already hold a plan.
     crate::providers::ensure_game_root_available(game_root)?;
@@ -848,6 +1063,8 @@ fn install_with_expected_restores(
     // OpenAI-Codex: Protect sources and the original package before writes.
     refuse_source_path_overlaps(plan, source_path, backup_root, options.auto_backup)?;
     let mut report = conflict::analyze(conn, &targets)?;
+    // OpenAI-Codex_Source_Code: Capture before expected reinstall restores are filtered.
+    let observed_targets = observed_existing_targets(&report);
     retain_unexpected_conflicts(&mut report, expected_restores)?;
 
     if report.has_protected_hits() {
@@ -868,6 +1085,9 @@ fn install_with_expected_restores(
     if options.auto_backup && plan_requires_backup(plan)? {
         ensure_install_backup_available()?;
     }
+    if !options.auto_backup {
+        check_unbacked_sources_readable(plan)?;
+    }
     // OpenAI-Codex: Persist manual registration intent before the first file write.
     let owned_operation;
     let manual_operation = match manual_operation {
@@ -887,6 +1107,7 @@ fn install_with_expected_restores(
 
     // --- Backing_Up + Writing ---
     let mut tx_log = InstallTransaction::default();
+    tx_log.set_observed_existing_targets(observed_targets);
     let result = perform_writes(plan, backup_root, options.auto_backup, &mut tx_log);
 
     let mut file_hashes = match result {
@@ -950,6 +1171,17 @@ fn install_with_expected_restores(
             db_tx.last_insert_rowid()
         };
 
+        // OpenAI-Codex_Source_Code: An ignored INSERT must never reuse an old row id.
+        if let Some(metadata) = reinstall_page {
+            if db_tx.changes() != 1 || installed_mod_id == metadata.mod_id {
+                return Err(CoreError::UnsupportedFormat {
+                    reason: "reinstallation did not create a new mod record".to_string(),
+                });
+            }
+        }
+
+        // OpenAI-Codex_Source_Code: Capture the exact file rows expected for reinstall.
+        let mut expected_reinstall_files = Vec::new();
         for planned in &plan.files {
             let hash = file_hashes.remove(&planned.target).unwrap_or_default();
             let backup_path = tx_log_backup_path_for(&tx_log, &planned.target);
@@ -963,6 +1195,14 @@ fn install_with_expected_restores(
                     hash,
                 ],
             )?;
+            if reinstall_page.is_some() {
+                expected_reinstall_files.push((
+                    planned.target.to_string_lossy().into_owned(),
+                    tx_log_backup_path_for(&tx_log, &planned.target)
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    hash,
+                ));
+            }
         }
         db_tx.execute(
             "INSERT INTO install_event (installed_mod_id, event_type, success) VALUES (?1, 'install', 1)",
@@ -990,6 +1230,78 @@ fn install_with_expected_restores(
             let finalize_result = statement.finalize();
             update_result.and(finalize_result)?;
             verify_page_install_metadata(&db_tx, installed_mod_id, metadata)?;
+        }
+        // OpenAI-Codex_Source_Code: Keep the previous mode and its inference flag together.
+        if let Some(metadata) = reinstall_page {
+            ensure_reinstall_page_unchanged(&db_tx, metadata, "uninstalled")?;
+            let changed = db_tx.execute(
+                "UPDATE installed_mod SET mode = ?1, mode_inferred = ?2 WHERE id = ?3",
+                rusqlite::params![metadata.mode, metadata.inferred, installed_mod_id],
+            )?;
+            if changed != 1 {
+                return Err(rusqlite::Error::StatementChangedRows(changed).into());
+            }
+            // OpenAI-Codex_Source_Code: Preserve values verbatim, even when classification is paused.
+            let changed = db_tx.execute(
+                "UPDATE installed_mod SET category = ?1, notes = ?2, link = ?3 WHERE id = ?4",
+                rusqlite::params![
+                    metadata.category,
+                    metadata.notes,
+                    metadata.link,
+                    installed_mod_id
+                ],
+            )?;
+            if changed != 1 {
+                return Err(rusqlite::Error::StatementChangedRows(changed).into());
+            }
+            let matches: bool = db_tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND mode IS ?2 AND mode_inferred = ?3 AND status = 'active' AND name = ?4 AND source_type = ?5 AND install_path = ?6 AND source_path = ?7)",
+                rusqlite::params![installed_mod_id, metadata.mode, metadata.inferred, name, source_type, game_root.to_string_lossy(), source_path.to_string_lossy()],
+                |row| row.get(0),
+            )?;
+            if !matches {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
+            let details_match: bool = db_tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installed_mod WHERE id = ?1 AND category IS ?2 AND notes IS ?3 AND link IS ?4)",
+                rusqlite::params![installed_mod_id, metadata.category, metadata.notes, metadata.link],
+                |row| row.get(0),
+            )?;
+            if !details_match {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
+            // OpenAI-Codex_Source_Code: Detect trigger edits, missing rows, or extra rows.
+            let mut statement = db_tx.prepare(
+                "SELECT target_path, backup_path, file_hash FROM installed_mod_file WHERE installed_mod_id = ?1",
+            )?;
+            let mut actual_files = statement
+                .query_map([installed_mod_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(statement);
+            actual_files.sort();
+            expected_reinstall_files.sort();
+            if actual_files != expected_reinstall_files {
+                return Err(CoreError::UnsupportedFormat {
+                    reason: "reinstallation file records changed before commit".to_string(),
+                });
+            }
+            let (all_events, expected_events): (i64, i64) = db_tx.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(event_type = 'install' AND success = 1), 0) FROM install_event WHERE installed_mod_id = ?1",
+                [installed_mod_id], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if (all_events, expected_events) != (1, 1) {
+                return Err(CoreError::UnsupportedFormat {
+                    reason: "reinstallation event records changed before commit".to_string(),
+                });
+            }
+            // OpenAI-Codex_Source_Code: A trigger may also alter the original row.
+            ensure_reinstall_page_unchanged(&db_tx, metadata, "uninstalled")?;
         }
         db_tx.commit()?;
         Ok(installed_mod_id)
@@ -1285,6 +1597,9 @@ fn reinstall_impl(
     // OpenAI-Codex: Check both workspaces before uninstalling the previous version.
     crate::providers::ensure_installed_mod_available(conn, mod_id)?;
     crate::providers::ensure_game_root_available(game_root)?;
+    // OpenAI-Codex_Source_Code: Validate the provider before any uninstall or intent.
+    let reinstall_page =
+        capture_checked_reinstall_page_metadata(conn, mod_id, game_root, provider)?;
     let (old_name, status): (String, String) = conn
         .query_row(
             "SELECT name, status FROM installed_mod WHERE id = ?1",
@@ -1479,6 +1794,19 @@ fn reinstall_impl(
     if options.auto_backup && reinstall_requires_backup(conn, mod_id, &status, &plan)? {
         ensure_install_backup_available()?;
     }
+    // OpenAI-Codex_Source_Code: Refuse unreadable new payloads before removing the old mod.
+    if options.auto_backup {
+        check_unbacked_sources_readable(&plan)?;
+    }
+    if !options.auto_backup {
+        check_unbacked_sources_readable(&plan)?;
+    }
+    ensure_reinstall_page_unchanged(conn, &reinstall_page, &reinstall_page.initial_status)?;
+    ensure_reinstall_workspace_roots(
+        Path::new(&reinstall_page.root),
+        game_root,
+        provider.game_root(),
+    )?;
     // OpenAI-Codex: One compound intent spans both versions, including partial failure.
     let mut packs = dlc_manual::pack_names_for_paths(game_root, &targets)?;
     packs.extend(dlc_manual::pack_names_for_mod(conn, mod_id, game_root)?);
@@ -1488,6 +1816,13 @@ fn reinstall_impl(
         &packs,
         ManualDlcOperation::Reinstall,
         Some(mod_id),
+    )?;
+    // OpenAI-Codex_Source_Code: Intent triggers can also change the original row.
+    ensure_reinstall_page_unchanged(conn, &reinstall_page, &reinstall_page.initial_status)?;
+    ensure_reinstall_workspace_roots(
+        Path::new(&reinstall_page.root),
+        game_root,
+        provider.game_root(),
     )?;
     if status != "uninstalled" {
         crate::uninstall::uninstall_for_reinstall(
@@ -1513,6 +1848,7 @@ fn reinstall_impl(
         Some(&manual_operation),
         preserved_mode,
         None,
+        Some(&reinstall_page),
     )
 }
 
@@ -1521,6 +1857,26 @@ fn tx_log_backup_path_for(tx_log: &InstallTransaction, target: &Path) -> Option<
         InstallAction::FileOverwritten { target: t, backup } if t == target => Some(backup.clone()),
         _ => None,
     })
+}
+
+// OpenAI-Codex_Source_Code: Refuse observed links and reparse points before overwriting.
+fn ensure_regular_overwrite_target(target: &Path) -> CoreResult<()> {
+    let metadata = std::fs::symlink_metadata(target)?;
+    if !metadata.file_type().is_file() {
+        return Err(CoreError::UnsupportedFormat {
+            reason: format!("install target is not a regular file: {}", target.display()),
+        });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(CoreError::UnsupportedFormat {
+                reason: format!("install target is a reparse point: {}", target.display()),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn perform_writes(
@@ -1538,7 +1894,21 @@ fn perform_writes(
             std::fs::create_dir_all(parent)?;
         }
 
+        // OpenAI-Codex_Source_Code: A post-analysis arrival was never approved for overwrite.
+        if tx_log
+            .observed_existing_targets
+            .as_ref()
+            .is_some_and(|observed| !observed.contains(&planned.target))
+        {
+            copy_to_new_target(&planned.source, &planned.target, tx_log)?;
+            let hash = hash_file(&planned.target)?;
+            hashes.insert(planned.target.clone(), hash);
+            continue;
+        }
+
         if planned.target.exists() {
+            // OpenAI-Codex_Source_Code: Recheck the leaf; a later replacement remains possible.
+            ensure_regular_overwrite_target(&planned.target)?;
             if auto_backup {
                 // OpenAI-Codex_v1_readiness: Stop if a target appeared after preflight.
                 ensure_install_backup_available()?;
@@ -2153,6 +2523,913 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, contents).unwrap();
         path
+    }
+
+    // OpenAI-Codex_Source_Code: Preserve exact historical values without inferring categories.
+    #[test]
+    #[allow(clippy::type_complexity)] // Exercise all stored values in one query.
+    fn reinstall_preserves_existing_details_and_uses_the_new_source_path() {
+        for (category, notes, link) in [
+            (None, None, None),
+            (Some(""), Some(""), Some("")),
+            (
+                Some("legacy-custom"),
+                Some("note: \u{6e2c}\u{8a66}"),
+                Some("https://example.invalid/mod"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let game = dir.path().join("game");
+            std::fs::create_dir(&game).unwrap();
+            let provider = crate::providers::LegacySpProvider::new(game.clone());
+            let old_source = write_source(dir.path(), "old.asi", b"old");
+            let new_source = write_source(dir.path(), "new.asi", b"new");
+            let plan = crate::mod_analyzer::classify(&old_source, &provider).unwrap();
+            let mut conn = crate::db::open_in_memory().unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id: old_id,
+                ..
+            } = install(
+                &mut conn,
+                "old",
+                &plan,
+                &game,
+                &dir.path().join("backup"),
+                InstallOptions::default(),
+                &old_source,
+            )
+            .unwrap()
+            else {
+                panic!("initial install failed")
+            };
+            conn.execute("UPDATE installed_mod SET mode = 'legacy-sp', mode_inferred = 1, category = ?1, notes = ?2, link = ?3 WHERE id = ?4",
+                rusqlite::params![category, notes, link, old_id]).unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id: new_id,
+                ..
+            } = reinstall(
+                &mut conn,
+                old_id,
+                &new_source,
+                "v2",
+                &provider,
+                &game,
+                &dir.path().join("backup"),
+                &dir.path().join("recycle"),
+                InstallOptions::default(),
+            )
+            .unwrap()
+            else {
+                panic!("reinstall failed")
+            };
+            let values: (Option<String>, Option<String>, Option<String>, Option<String>, i64, Option<String>) = conn.query_row(
+                "SELECT category, notes, link, mode, mode_inferred, source_path FROM installed_mod WHERE id = ?1", [new_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            ).unwrap();
+            assert_eq!(
+                values,
+                (
+                    category.map(str::to_string),
+                    notes.map(str::to_string),
+                    link.map(str::to_string),
+                    Some("legacy-sp".to_string()),
+                    1,
+                    Some(new_source.to_string_lossy().into_owned())
+                )
+            );
+            let old_values: (Option<String>, Option<String>, Option<String>) = conn
+                .query_row(
+                    "SELECT category, notes, link FROM installed_mod WHERE id = ?1",
+                    [old_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                old_values,
+                (
+                    category.map(str::to_string),
+                    notes.map(str::to_string),
+                    link.map(str::to_string)
+                )
+            );
+        }
+    }
+
+    // OpenAI-Codex_Source_Code: Detect silent SQL refusal and modifications of either row.
+    #[test]
+    fn reinstall_rejects_ignored_or_tampered_details() {
+        for action in ["ignore", "new", "old", "file", "event"] {
+            let dir = tempfile::tempdir().unwrap();
+            let game = dir.path().join("game");
+            std::fs::create_dir(&game).unwrap();
+            let provider = crate::providers::LegacySpProvider::new(game.clone());
+            let old_source = write_source(dir.path(), "old.asi", b"old");
+            let new_source = write_source(dir.path(), "new.asi", b"new");
+            let plan = crate::mod_analyzer::classify(&old_source, &provider).unwrap();
+            let mut conn = crate::db::open_in_memory().unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id: old_id,
+                ..
+            } = install(
+                &mut conn,
+                "old",
+                &plan,
+                &game,
+                &dir.path().join("backup"),
+                InstallOptions::default(),
+                &old_source,
+            )
+            .unwrap()
+            else {
+                panic!("initial install failed")
+            };
+            conn.execute("UPDATE installed_mod SET mode='legacy-sp', category='stored', notes='original', link='link' WHERE id=?1", [old_id]).unwrap();
+            let trigger = match action {
+                "ignore" => format!("CREATE TRIGGER interfere BEFORE UPDATE OF category ON installed_mod WHEN NEW.id != {old_id} BEGIN SELECT RAISE(IGNORE); END;"),
+                "new" => format!("CREATE TRIGGER interfere AFTER UPDATE OF category ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE installed_mod SET notes='changed' WHERE id=NEW.id; END;"),
+                "file" => format!("CREATE TRIGGER interfere AFTER UPDATE OF category ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE installed_mod_file SET target_path='changed' WHERE installed_mod_id=NEW.id; END;"),
+                "event" => format!("CREATE TRIGGER interfere AFTER UPDATE OF category ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE install_event SET success=0 WHERE installed_mod_id=NEW.id; END;"),
+                _ => format!("CREATE TRIGGER interfere AFTER UPDATE OF category ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE installed_mod SET notes='changed' WHERE id={old_id}; END;"),
+            };
+            conn.execute_batch(&trigger).unwrap();
+            let result = reinstall(
+                &mut conn,
+                old_id,
+                &new_source,
+                "v2",
+                &provider,
+                &game,
+                &dir.path().join("backup"),
+                &dir.path().join("recycle"),
+                InstallOptions::default(),
+            );
+            assert!(result.is_err(), "trigger case {action}");
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM installed_mod WHERE id != ?1",
+                    [old_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+            let (status, notes): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT status, notes FROM installed_mod WHERE id = ?1",
+                    [old_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (status.as_str(), notes.as_deref()),
+                ("uninstalled", Some("original"))
+            );
+        }
+    }
+
+    // OpenAI-Codex_Source_Code: Rechecking the target leaf rejects observed directories and links.
+    #[test]
+    fn overwrite_target_guard_rejects_non_regular_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_source(dir.path(), "regular.asi", b"regular");
+        assert!(ensure_regular_overwrite_target(&file).is_ok());
+        assert!(ensure_regular_overwrite_target(dir.path()).is_err());
+        let link = dir.path().join("link.asi");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&file, &link) {
+            assert_eq!(error.raw_os_error(), Some(1314));
+            eprintln!("SKIPPED symlink-specific assertion: Windows privilege unavailable");
+            return;
+        }
+        #[cfg(any(unix, windows))]
+        assert!(ensure_regular_overwrite_target(&link).is_err());
+    }
+
+    // OpenAI-Codex_app_architecture: Interleave an edit after the metadata read.
+    struct EditingWorkspaceProvider<'a> {
+        conn: &'a Connection,
+        inner: crate::providers::LegacySpProvider,
+        mod_id: i64,
+    }
+
+    impl ModeProvider for EditingWorkspaceProvider<'_> {
+        fn workspace_mode(&self) -> Option<&'static str> {
+            self.conn
+                .execute(
+                    "UPDATE installed_mod SET mode_inferred = 1, notes = 'after' WHERE id = ?1",
+                    [self.mod_id],
+                )
+                .unwrap();
+            Some("legacy-sp")
+        }
+
+        fn game_root(&self) -> &Path {
+            self.inner.game_root()
+        }
+
+        fn resolve_asi_target(&self, name: &std::ffi::OsStr) -> PathBuf {
+            self.inner.resolve_asi_target(name)
+        }
+
+        fn resolve_native_dll_target(&self, name: &std::ffi::OsStr) -> PathBuf {
+            self.inner.resolve_native_dll_target(name)
+        }
+
+        fn resolve_managed_dll_target(&self, name: &std::ffi::OsStr) -> PathBuf {
+            self.inner.resolve_managed_dll_target(name)
+        }
+
+        fn resolve_menyoo_target(
+            &self,
+            category: crate::mod_analyzer::MenyooCategory,
+            name: &std::ffi::OsStr,
+        ) -> PathBuf {
+            self.inner.resolve_menyoo_target(category, name)
+        }
+
+        fn resolve_folder_replacer_target(&self, relative: &Path) -> PathBuf {
+            self.inner.resolve_folder_replacer_target(relative)
+        }
+
+        fn resolve_add_on_pack_target(&self, name: &str, relative: &Path) -> PathBuf {
+            self.inner.resolve_add_on_pack_target(name, relative)
+        }
+    }
+
+    #[test]
+    fn reinstall_capture_never_mixes_metadata_from_before_and_after_an_edit() {
+        let conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod (name, source_type, install_path, status, mode, mode_inferred, notes) VALUES ('old', 'asi', 'game', 'active', 'legacy-sp', 0, 'before')",
+            [],
+        )
+        .unwrap();
+        let mod_id = conn.last_insert_rowid();
+        let provider = EditingWorkspaceProvider {
+            conn: &conn,
+            inner: crate::providers::LegacySpProvider::new(PathBuf::from("game")),
+            mod_id,
+        };
+
+        let captured = capture_reinstall_page_metadata(&conn, mod_id, &provider).unwrap();
+        assert_eq!(captured.inferred, 0);
+        assert_eq!(captured.notes.as_deref(), Some("before"));
+        assert!(ensure_reinstall_page_unchanged(&conn, &captured, "active").is_err());
+    }
+
+    // OpenAI-Codex_app_architecture: Preserve per-field checks and diagnostic precedence.
+    #[test]
+    fn reinstall_check_detects_each_changed_field_and_prefers_workspace_errors() {
+        let conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod (name, source_type, install_path, status, mode, mode_inferred, category, notes, link) VALUES ('old', 'asi', 'game', 'active', 'legacy-sp', 0, '', 'note', 'link')",
+            [],
+        )
+        .unwrap();
+        let mod_id = conn.last_insert_rowid();
+        let provider = crate::providers::LegacySpProvider::new(PathBuf::from("game"));
+        let captured = capture_reinstall_page_metadata(&conn, mod_id, &provider).unwrap();
+        assert!(ensure_reinstall_page_unchanged(&conn, &captured, "active").is_ok());
+
+        let workspace_error = "the recorded workspace changed during reinstallation";
+        let details_error = "the recorded mod details changed during reinstallation";
+        for (mutation, expected) in [
+            (
+                "UPDATE installed_mod SET mode = NULL WHERE id = ?1",
+                workspace_error,
+            ),
+            (
+                "UPDATE installed_mod SET mode_inferred = 1 WHERE id = ?1",
+                workspace_error,
+            ),
+            (
+                "UPDATE installed_mod SET install_path = 'other' WHERE id = ?1",
+                workspace_error,
+            ),
+            (
+                "UPDATE installed_mod SET status = 'disabled' WHERE id = ?1",
+                workspace_error,
+            ),
+            (
+                "UPDATE installed_mod SET category = NULL WHERE id = ?1",
+                details_error,
+            ),
+            (
+                "UPDATE installed_mod SET notes = '' WHERE id = ?1",
+                details_error,
+            ),
+            (
+                "UPDATE installed_mod SET link = NULL WHERE id = ?1",
+                details_error,
+            ),
+            (
+                "UPDATE installed_mod SET mode = NULL, notes = NULL WHERE id = ?1",
+                workspace_error,
+            ),
+            ("DELETE FROM installed_mod WHERE id = ?1", workspace_error),
+        ] {
+            conn.execute_batch("SAVEPOINT metadata_case").unwrap();
+            conn.execute(mutation, [mod_id]).unwrap();
+            match ensure_reinstall_page_unchanged(&conn, &captured, "active") {
+                Err(CoreError::UnsupportedFormat { reason }) => assert_eq!(reason, expected),
+                other => panic!("unexpected result: {other:?}"),
+            }
+            conn.execute_batch("ROLLBACK TO metadata_case; RELEASE metadata_case")
+                .unwrap();
+        }
+
+        conn.execute(
+            "UPDATE installed_mod SET notes = X'00' WHERE id = ?1",
+            [mod_id],
+        )
+        .unwrap();
+        let wrong_provider = crate::providers::LegacyLspdfrProvider::new(PathBuf::from("game"));
+        match capture_reinstall_page_metadata(&conn, mod_id, &wrong_provider) {
+            Err(CoreError::UnsupportedFormat { reason }) => assert_eq!(
+                reason,
+                "the selected provider does not match the recorded workspace"
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        assert!(matches!(
+            capture_reinstall_page_metadata(&conn, mod_id, &provider),
+            Err(CoreError::Database(_))
+        ));
+    }
+
+    // OpenAI-Codex_app_architecture: Exercise the public entry without creating game files.
+    #[test]
+    fn reinstall_refuses_ancestor_game_root_before_intent_or_uninstall() {
+        let executable = std::env::current_exe().unwrap();
+        let recorded_root = executable.parent().unwrap();
+        let selected_root = recorded_root.parent().unwrap();
+        let source = selected_root.join("__gtavmm_missing_reinstall_source__.asi");
+        let old_target = recorded_root.join("__gtavmm_missing_reinstall_target__.asi");
+        assert!(!source.exists());
+        assert!(!old_target.exists());
+
+        for status in ["active", "disabled", "uninstalled"] {
+            for mode in [Some("legacy-sp"), None] {
+                let mut conn = crate::db::open_in_memory().unwrap();
+                conn.execute(
+                    "INSERT INTO installed_mod (name, source_type, install_path, status, mode) VALUES ('old', 'asi', ?1, ?2, ?3)",
+                    rusqlite::params![recorded_root.to_str().unwrap(), status, mode],
+                )
+                .unwrap();
+                let mod_id = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO installed_mod_file (installed_mod_id, target_path, file_hash) VALUES (?1, ?2, 'unused')",
+                    rusqlite::params![mod_id, old_target.to_str().unwrap()],
+                )
+                .unwrap();
+                let provider = crate::providers::LegacySpProvider::new(selected_root.to_path_buf());
+                let result = reinstall(
+                    &mut conn,
+                    mod_id,
+                    &source,
+                    "new",
+                    &provider,
+                    selected_root,
+                    &selected_root.join("__gtavmm_unused_backup__"),
+                    &selected_root.join("__gtavmm_unused_recycle__"),
+                    InstallOptions::default(),
+                );
+                assert!(matches!(
+                    result,
+                    Err(CoreError::UnsupportedFormat { reason })
+                        if reason == "the selected game root does not match the recorded installation root"
+                ));
+                let persisted: (String, i64, i64) = conn
+                    .query_row(
+                        "SELECT status, (SELECT COUNT(*) FROM install_event), (SELECT COUNT(*) FROM manual_dlc_event) FROM installed_mod WHERE id = ?1",
+                        [mod_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .unwrap();
+                assert_eq!(persisted, (status.to_string(), 0, 0));
+                assert!(!old_target.exists());
+            }
+        }
+    }
+
+    // OpenAI-Codex_app_architecture: The provider cannot silently use a different root.
+    #[test]
+    fn reinstall_refuses_provider_root_mismatch_before_intent_or_uninstall() {
+        let executable = std::env::current_exe().unwrap();
+        let provider_root = executable.parent().unwrap();
+        let game_root = provider_root.parent().unwrap();
+        let source = game_root.join("__gtavmm_missing_reinstall_source__.asi");
+        assert!(!source.exists());
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod (name, source_type, install_path, status, mode) VALUES ('old', 'asi', ?1, 'active', 'legacy-sp')",
+            [game_root.to_str().unwrap()],
+        )
+        .unwrap();
+        let mod_id = conn.last_insert_rowid();
+        let provider = crate::providers::LegacySpProvider::new(provider_root.to_path_buf());
+        let result = reinstall(
+            &mut conn,
+            mod_id,
+            &source,
+            "new",
+            &provider,
+            game_root,
+            &game_root.join("__gtavmm_unused_backup__"),
+            &game_root.join("__gtavmm_unused_recycle__"),
+            InstallOptions::default(),
+        );
+        assert!(matches!(
+            result,
+            Err(CoreError::UnsupportedFormat { reason })
+                if reason == "the provider game root does not match the selected game root"
+        ));
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM installed_mod WHERE id = ?1",
+                [mod_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "active");
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM manual_dlc_event", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(events, 0);
+        assert!(ensure_reinstall_workspace_roots(game_root, game_root, game_root).is_ok());
+        assert!(ensure_reinstall_workspace_roots(game_root, &source, game_root).is_err());
+        assert!(ensure_reinstall_workspace_roots(game_root, &executable, game_root).is_err());
+    }
+
+    // OpenAI-Codex_Source_Code: Reinstall keeps known, inferred, and unknown page metadata.
+    #[test]
+    fn reinstall_preserves_page_metadata_and_rejects_the_wrong_provider() {
+        for (mode, inferred) in [
+            (Some("legacy-sp"), 0),
+            (Some("legacy-sp"), 1),
+            (Some("legacy-lspdfr"), 0),
+            (Some("legacy-lspdfr"), 1),
+            (None, 0),
+            (None, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let game = dir.path().join("game");
+            std::fs::create_dir(&game).unwrap();
+            let sp = crate::providers::LegacySpProvider::new(game.clone());
+            let lspdfr = crate::providers::LegacyLspdfrProvider::new(game.clone());
+            let provider: &dyn ModeProvider = if mode == Some("legacy-lspdfr") {
+                &lspdfr
+            } else {
+                &sp
+            };
+            let other: &dyn ModeProvider = if mode == Some("legacy-lspdfr") {
+                &sp
+            } else {
+                &lspdfr
+            };
+            let old_source = write_source(dir.path(), "old.asi", b"old");
+            let new_source = write_source(dir.path(), "new.asi", b"new");
+            let plan = crate::mod_analyzer::classify(&old_source, provider).unwrap();
+            let mut conn = crate::db::open_in_memory().unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id: old_id,
+                ..
+            } = install(
+                &mut conn,
+                "old",
+                &plan,
+                &game,
+                &dir.path().join("backup"),
+                InstallOptions::default(),
+                &old_source,
+            )
+            .unwrap()
+            else {
+                panic!("initial install failed")
+            };
+            conn.execute(
+                "UPDATE installed_mod SET mode = ?1, mode_inferred = ?2 WHERE id = ?3",
+                rusqlite::params![mode, inferred, old_id],
+            )
+            .unwrap();
+            if mode.is_some() {
+                let result = reinstall(
+                    &mut conn,
+                    old_id,
+                    &new_source,
+                    "v2",
+                    other,
+                    &game,
+                    &dir.path().join("backup"),
+                    &dir.path().join("recycle"),
+                    InstallOptions::default(),
+                );
+                assert!(matches!(result, Err(CoreError::UnsupportedFormat { .. })));
+                assert_eq!(std::fs::read(game.join("old.asi")).unwrap(), b"old");
+                let status: String = conn
+                    .query_row(
+                        "SELECT status FROM installed_mod WHERE id = ?1",
+                        [old_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(status, "active");
+            }
+            let InstallOutcome::Success {
+                installed_mod_id: new_id,
+                ..
+            } = reinstall(
+                &mut conn,
+                old_id,
+                &new_source,
+                "v2",
+                provider,
+                &game,
+                &dir.path().join("backup"),
+                &dir.path().join("recycle"),
+                InstallOptions::default(),
+            )
+            .unwrap()
+            else {
+                panic!("reinstall failed")
+            };
+            let saved: (Option<String>, i64) = conn
+                .query_row(
+                    "SELECT mode, mode_inferred FROM installed_mod WHERE id = ?1",
+                    [new_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(saved, (mode.map(str::to_string), inferred));
+        }
+    }
+
+    // OpenAI-Codex_Source_Code: Preserve an old row and detect trigger-altered metadata.
+    #[test]
+    fn reinstall_rejects_metadata_tampering_in_the_install_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let provider = crate::providers::LegacySpProvider::new(game.clone());
+        let old_source = write_source(dir.path(), "old.asi", b"old");
+        let new_source = write_source(dir.path(), "new.asi", b"new");
+        let plan = crate::mod_analyzer::classify(&old_source, &provider).unwrap();
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let InstallOutcome::Success {
+            installed_mod_id: old_id,
+            ..
+        } = install(
+            &mut conn,
+            "old",
+            &plan,
+            &game,
+            &dir.path().join("backup"),
+            InstallOptions::default(),
+            &old_source,
+        )
+        .unwrap()
+        else {
+            panic!("initial install failed")
+        };
+        conn.execute(
+            "UPDATE installed_mod SET mode = 'legacy-sp', mode_inferred = 1 WHERE id = ?1",
+            [old_id],
+        )
+        .unwrap();
+        conn.execute_batch(&format!("CREATE TRIGGER mutate_new_mode AFTER UPDATE OF mode ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE installed_mod SET mode_inferred = 0 WHERE id = NEW.id; END;")).unwrap();
+        let result = reinstall(
+            &mut conn,
+            old_id,
+            &new_source,
+            "v2",
+            &provider,
+            &game,
+            &dir.path().join("backup"),
+            &dir.path().join("recycle"),
+            InstallOptions::default(),
+        );
+        assert!(result.is_err());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM installed_mod WHERE id != ?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM installed_mod WHERE id = ?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "uninstalled");
+    }
+
+    // OpenAI-Codex_Source_Code: A trigger must not mutate the old page during new-row updates.
+    #[test]
+    fn reinstall_detects_trigger_mutating_original_page_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let provider = crate::providers::LegacySpProvider::new(game.clone());
+        let old_source = write_source(dir.path(), "old.asi", b"old");
+        let new_source = write_source(dir.path(), "new.asi", b"new");
+        let plan = crate::mod_analyzer::classify(&old_source, &provider).unwrap();
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let InstallOutcome::Success {
+            installed_mod_id: old_id,
+            ..
+        } = install(
+            &mut conn,
+            "old",
+            &plan,
+            &game,
+            &dir.path().join("backup"),
+            InstallOptions::default(),
+            &old_source,
+        )
+        .unwrap()
+        else {
+            panic!("initial install failed")
+        };
+        conn.execute(
+            "UPDATE installed_mod SET mode = 'legacy-sp', mode_inferred = 1 WHERE id = ?1",
+            [old_id],
+        )
+        .unwrap();
+        conn.execute_batch(&format!("CREATE TRIGGER mutate_old_mode AFTER UPDATE OF mode ON installed_mod WHEN NEW.id != {old_id} BEGIN UPDATE installed_mod SET mode_inferred = 0 WHERE id = {old_id}; END;")).unwrap();
+        let result = reinstall(
+            &mut conn,
+            old_id,
+            &new_source,
+            "v2",
+            &provider,
+            &game,
+            &dir.path().join("backup"),
+            &dir.path().join("recycle"),
+            InstallOptions::default(),
+        );
+        assert!(result.is_err());
+        let (status, inferred): (String, i64) = conn
+            .query_row(
+                "SELECT status, mode_inferred FROM installed_mod WHERE id = ?1",
+                [old_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), inferred), ("uninstalled", 1));
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM installed_mod WHERE id != ?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    // OpenAI-Codex_Source_Code: IGNORE must not attach new files to an old row.
+    #[test]
+    fn reinstall_rejects_ignored_new_mod_insert() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let provider = crate::providers::LegacySpProvider::new(game.clone());
+        let source = write_source(dir.path(), "new.asi", b"new");
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute("INSERT INTO installed_mod(name,source_type,install_path,status,mode) VALUES('old','asi',?1,'uninstalled','legacy-sp')", [game.to_string_lossy().as_ref()]).unwrap();
+        let old_id = conn.last_insert_rowid();
+        conn.execute_batch("CREATE TRIGGER ignore_new_mod BEFORE INSERT ON installed_mod BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        let result = reinstall(
+            &mut conn,
+            old_id,
+            &source,
+            "v2",
+            &provider,
+            &game,
+            &dir.path().join("backup"),
+            &dir.path().join("recycle"),
+            InstallOptions::default(),
+        );
+        assert!(result.is_err());
+        assert!(!game.join("new.asi").exists());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM installed_mod_file WHERE installed_mod_id = ?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM installed_mod WHERE id = ?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "uninstalled");
+    }
+
+    // OpenAI-Codex_Source_Code: A late target must not inherit overwrite approval.
+    #[test]
+    fn target_created_after_conflict_analysis_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = game_root.join("new.asi");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source,
+                target: target.clone(),
+            }],
+        );
+        let conn = crate::db::open_in_memory().unwrap();
+        let report = conflict::analyze(&conn, std::slice::from_ref(&target)).unwrap();
+        let mut transaction = InstallTransaction::default();
+        transaction.set_observed_existing_targets(observed_existing_targets(&report));
+        std::fs::write(&target, b"external file").unwrap();
+        let result = perform_writes(&plan, &dir.path().join("backup"), false, &mut transaction);
+        assert!(
+            matches!(result, Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        transaction.rollback().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"external file");
+    }
+
+    // OpenAI-Codex_Source_Code: An observed, confirmed unowned target keeps its existing behavior.
+    #[test]
+    fn observed_existing_target_can_be_overwritten_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = write_source(&game_root, "existing.asi", b"original");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source: source.clone(),
+                target: target.clone(),
+            }],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let result = install(
+            &mut conn,
+            "test",
+            &plan,
+            &game_root,
+            &dir.path().join("backup"),
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: true,
+            },
+            &source,
+        );
+        assert!(matches!(result, Ok(InstallOutcome::Success { .. })));
+        assert_eq!(std::fs::read(&target).unwrap(), b"payload");
+    }
+
+    // OpenAI-Codex_Source_Code: A later missing source must be found before the first overwrite.
+    #[test]
+    fn unbacked_install_checks_all_sources_before_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = write_source(&game_root, "existing.asi", b"original");
+        let other_target = game_root.join("other.asi");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![
+                PlannedFile {
+                    source: source.clone(),
+                    target: target.clone(),
+                },
+                PlannedFile {
+                    source: dir.path().join("missing.asi"),
+                    target: other_target.clone(),
+                },
+            ],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let before: i64 = conn
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .unwrap();
+        let result = install(
+            &mut conn,
+            "test",
+            &plan,
+            &game_root,
+            &dir.path().join("backup"),
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: true,
+            },
+            &source,
+        );
+        assert!(
+            matches!(result, Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!other_target.exists());
+        let after: i64 = conn
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, before);
+    }
+
+    // OpenAI-Codex_Source_Code: Both supported CLI workspaces can commit page metadata.
+    #[test]
+    fn install_commits_selected_legacy_page_metadata() {
+        for page in ["legacy-sp", "legacy-lspdfr"] {
+            let dir = tempfile::tempdir().unwrap();
+            let game_root = dir.path().join("game");
+            std::fs::create_dir(&game_root).unwrap();
+            let source = write_source(dir.path(), "source.asi", b"payload");
+            let target = game_root.join("source.asi");
+            let plan = ModPlan::new(
+                ModFormat::Asi,
+                vec![PlannedFile {
+                    source: source.clone(),
+                    target,
+                }],
+            );
+            let mut conn = crate::db::open_in_memory().unwrap();
+            let result = install_with_page_metadata(
+                &mut conn,
+                "test",
+                &plan,
+                &game_root,
+                &dir.path().join("backup"),
+                InstallOptions::default(),
+                &source,
+                PageInstallMetadata::new(page, None).unwrap(),
+            )
+            .unwrap();
+            let InstallOutcome::Success {
+                installed_mod_id, ..
+            } = result
+            else {
+                panic!("expected installation success");
+            };
+            let stored: (Option<String>, i64) = conn
+                .query_row(
+                    "SELECT mode, mode_inferred FROM installed_mod WHERE id = ?1",
+                    [installed_mod_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(stored, (Some(page.to_string()), 0));
+        }
+    }
+
+    // OpenAI-Codex_Source_Code: A metadata failure cannot restore an unbacked overwrite.
+    #[test]
+    fn page_metadata_failure_reports_unrecoverable_unbacked_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_root = dir.path().join("game");
+        std::fs::create_dir(&game_root).unwrap();
+        let source = write_source(dir.path(), "source.asi", b"payload");
+        let target = write_source(&game_root, "existing.asi", b"original");
+        let plan = ModPlan::new(
+            ModFormat::Asi,
+            vec![PlannedFile {
+                source: source.clone(),
+                target: target.clone(),
+            }],
+        );
+        let mut conn = crate::db::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_mode_update BEFORE UPDATE OF mode ON installed_mod \
+             BEGIN SELECT RAISE(ABORT, 'metadata update refused'); END;",
+        )
+        .unwrap();
+        let result = install_with_page_metadata(
+            &mut conn,
+            "test",
+            &plan,
+            &game_root,
+            &dir.path().join("backup"),
+            InstallOptions {
+                auto_backup: false,
+                override_foreign_conflicts: true,
+            },
+            &source,
+            PageInstallMetadata::new("legacy-sp", None).unwrap(),
+        );
+        assert!(matches!(result, Err(CoreError::Database(_))));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM installed_mod", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"payload");
     }
 
     #[test]
@@ -3213,6 +4490,9 @@ mod tests {
     struct CalloutReinstallProvider(crate::providers::LegacyLspdfrProvider);
 
     impl ModeProvider for CalloutReinstallProvider {
+        fn workspace_mode(&self) -> Option<&'static str> {
+            Some("legacy-lspdfr")
+        }
         fn game_root(&self) -> &Path {
             self.0.game_root()
         }

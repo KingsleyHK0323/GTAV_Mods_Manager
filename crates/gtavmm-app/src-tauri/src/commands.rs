@@ -1033,7 +1033,7 @@ fn reinstall_confirmation_target(
     mode: &str,
     mod_id: i64,
 ) -> Result<ReinstallConfirmationTarget, String> {
-    let root = backup_resolved_game_root(conn, game_path, mode)?;
+    let (root, provider) = resolve_page_target(conn, game_path, mode)?;
     let (name, source_type, install_path, status, saved_mode) = conn
         .query_row(
             "SELECT name, source_type, install_path, status, mode FROM installed_mod WHERE id = ?1",
@@ -1049,6 +1049,17 @@ fn reinstall_confirmation_target(
             },
         )
         .map_err(|error| error.to_string())?;
+    // OpenAI-Codex_app_architecture: Do not request confirmation for a different workspace.
+    let (checked_root, checked_mode) = gtavmm_core::install::check_reinstall_page_and_roots(
+        conn,
+        mod_id,
+        &root,
+        provider.as_ref(),
+    )
+    .map_err(|error| error.to_string())?;
+    if checked_root != install_path || checked_mode != saved_mode {
+        return Err("The reinstall target changed. Review and retry.".to_string());
+    }
     let mut statement = conn
         .prepare(
             "SELECT id, target_path, backup_path, file_hash FROM installed_mod_file \
@@ -2896,6 +2907,9 @@ fn reinstall_mod_with_optional_staging_impl(
     auto_backup: bool,
 ) -> Result<gtavmm_core::install::InstallOutcome, String> {
     let (game_root, provider) = resolve_page_target(conn, game_path, mode)?;
+    // OpenAI-Codex_app_architecture: Validate the workspace before inferring a saved role.
+    gtavmm_core::install::check_reinstall_page_and_roots(conn, mod_id, &game_root, provider.as_ref())
+        .map_err(|error| error.to_string())?;
     // OpenAI-Codex_lspdfr_role_app: Recover the recorded destination before core classification/uninstall.
     let role = crate::install_role::infer_saved_role(conn, mod_id, &game_root)?;
     if let Some(role) = role {
@@ -5514,6 +5528,82 @@ mod tests {
             assert!(!game_dir.path().join("LifecycleMod.asi").exists());
             assert_eq!(gtavmm_core::recycle_bin::list(&conn).unwrap().len(), 1);
         }
+    }
+
+    // OpenAI-Codex_app_architecture: Reject a different workspace before the no-backup warning.
+    #[test]
+    fn reinstall_confirmation_checks_recorded_page_and_root() {
+        let conn = gtavmm_core::db::open_in_memory().unwrap();
+        let recorded = fake_game_root();
+        let selected = fake_game_root();
+        conn.execute(
+            "INSERT INTO installed_mod (name, source_type, install_path, status, mode) \
+             VALUES ('Saved Mod', 'dll', ?1, 'active', 'legacy-lspdfr')",
+            [recorded.path().to_str().unwrap()],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+
+        let error = reinstall_confirmation_target(
+            &conn,
+            selected.path().to_str(),
+            "legacy-lspdfr",
+            id,
+        )
+        .unwrap_err();
+        assert!(error.contains("selected game root does not match"), "{error}");
+        let error =
+            reinstall_confirmation_target(&conn, recorded.path().to_str(), "legacy-sp", id)
+                .unwrap_err();
+        assert!(error.contains("selected provider does not match"), "{error}");
+        let target = reinstall_confirmation_target(
+            &conn,
+            recorded.path().to_str(),
+            "legacy-lspdfr",
+            id,
+        )
+        .unwrap();
+        assert_eq!(target.install_path, recorded.path().to_str().unwrap());
+        assert!(target.files.is_empty());
+    }
+
+    // OpenAI-Codex_app_architecture: A root error must precede DLL role inference.
+    #[test]
+    fn reinstall_checks_root_before_saved_role_inference() {
+        let mut conn = gtavmm_core::db::open_in_memory().unwrap();
+        let recorded = fake_game_root();
+        let selected = fake_game_root();
+        let work = tempfile::tempdir().unwrap();
+        conn.execute(
+            "INSERT INTO installed_mod (name, source_type, install_path, status, mode) \
+             VALUES ('Saved DLL', 'dll', ?1, 'active', 'legacy-lspdfr')",
+            [recorded.path().to_str().unwrap()],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        assert!(crate::install_role::infer_saved_role(&conn, id, selected.path())
+            .unwrap_err()
+            .contains("ambiguous"));
+
+        let backup = work.path().join("backup");
+        let recycle = work.path().join("recycle");
+        let error = reinstall_mod_with_optional_staging_impl(
+            &mut conn,
+            id,
+            "missing-new-source.dll",
+            "2.0",
+            "legacy-lspdfr",
+            selected.path().to_str(),
+            &backup,
+            &recycle,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("selected game root does not match"), "{error}");
+        assert_eq!(status_of(&conn, id), "active");
+        assert!(!backup.exists());
+        assert!(!recycle.exists());
     }
 
     #[test]

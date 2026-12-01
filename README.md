@@ -1,4 +1,37 @@
 # GTAV Mods Manager
+<!-- OpenAI-Codex_Source_Code -->
+### Reinstallation details and overwrite leaf checks (validation pending)
+
+The shared reinstallation core now checks that the recorded game root, selected root, and provider-reported root resolve to the same existing directory before its own package classification, before the DLC intent, and again before uninstall. The App also invokes the shared page and root checks before requesting a no-backup confirmation and before inferring a saved DLL role. It compares the checked root and mode with the confirmation snapshot and repeats the check after confirmation; this does not lock subsequent database or filesystem state. The shared path guard refuses observed links and reparse points; conservative path identity may also refuse legitimate aliases. These checks do not pin directory handles, validate every target returned by a custom provider, or make the operation atomic. A later failure can still leave an intent requiring review. Two focused core tests passed using the original entry prefix and path guard with provider and LML ownership stubs; the new App preflight tests, full-core and game validation remain pending. <!-- OpenAI-Codex_app_architecture -->
+
+The original workspace and detail fields are captured by one SQLite statement, and each later recheck compares both groups in one statement while retaining distinct error messages. This provides a consistent view within each statement, not a lock across checkpoints or a filesystem transaction. Two focused Rust tests passed in an isolated harness using the original helpers and database migrations with provider stubs; the complete core crate and real-game behavior remain unverified. <!-- OpenAI-Codex_app_architecture -->
+
+For reinstallation, the transaction also compares all new file target/backup/hash rows and checks that exactly one successful install event remains after the detail update. This supersedes the narrower file/event limitation in the following paragraph; other event fields, old records, filesystem races and cross-transaction recovery are not guaranteed. <!-- OpenAI-Codex_Source_Code -->
+
+The comparison covers only the new mod's recorded paths, backup paths and hashes, plus the count, type and success status of its events. It does not validate event timestamps or error messages, or records belonging to other mods. <!-- OpenAI-Codex_Source_Code -->
+
+Reinstallation copies the previous category, notes and source link exactly, including NULL, empty and historical category values; this does not enable category editing or filtering. The selected new package remains the recorded source path. The old details are checked at existing checkpoints and the new details are updated and verified in the installation database transaction. A failure can still occur after the old mod was uninstalled or after an unbacked overwrite. Database triggers may still alter file ownership or event records, which these detail checks do not validate.
+
+Before overwriting a previously observed target, the writer rejects an observed non-regular leaf or Windows reparse point. A later leaf replacement, redirected parent, hard link, or concurrent filesystem change remains possible. The Boolean overwrite confirmation still does not bind the exact list displayed to the user. This note supersedes earlier statements below that reinstallation does not preserve category, notes and link. These source changes await validation.
+
+<!-- OpenAI-Codex_Source_Code -->
+### Reinstallation workspace metadata (validation pending)
+
+This note supersedes the earlier statement below that reinstallation mode metadata is unchanged. <!-- OpenAI-Codex_Source_Code -->
+
+The candidate also checks that a new row was inserted and compares the old row's captured root, status, mode, and inference flag at defined checkpoints. These are observations, not locks across filesystem operations; other fields and later concurrent changes remain outside the check. <!-- OpenAI-Codex_Source_Code -->
+
+Reinstallation checks a recorded workspace against the selected provider before removal and preserves the old mode and inference flag in the new installation transaction. Providers without a workspace identity cannot reinstall a record with a known mode. A NULL historical mode remains NULL and cannot establish that the selected route is correct; provider identities are self-reported. The captured mode is checked again before uninstall intent and during the new database transaction, but later concurrent changes and filesystem/database races remain possible. Category, notes, and link preservation are not addressed. A metadata or later installation failure may occur after the old mod was uninstalled, and unbacked overwritten files may not be recoverable. Tests and real-game behavior remain unverified until separately validated.
+
+<!-- OpenAI-Codex_Source_Code -->
+### Unreleased install safety and CLI page records
+
+The CLI now supplies its selected Legacy page metadata to the existing install transaction. Existing records and reinstallation metadata are unchanged; reinstallation can still lose page information and a caller can select a different provider from the recorded mode.
+
+For installation and reinstallation with automatic backup disabled, the source checks read every planned payload before the first game-target write; reinstall also checks before removing the old mod. These reads add disk I/O and cannot prevent a later source change or failure. The writer uses exclusive creation for targets not observed as existing by conflict analysis; a target observed earlier can still be replaced or changed before writing, and the override does not identify every concurrent change. Other rollback and recovery limitations below remain. These changes are awaiting validation.
+
+Reinstallation with automatic backup enabled also reads planned sources before removing the old mod. A no-backup reinstall reads them again before writing. The App's overwrite confirmation uses a Boolean, so a new untracked conflict appearing after a prior confirmation but before the next conflict analysis may still be overwritten without having been listed. The CLI's page-metadata update and verification add database failure points after target writes; an unbacked overwritten original may then be unrecoverable. <!-- OpenAI-Codex_Source_Code -->
+
 <!-- OpenAI-Codex_safety_review -->
 ### Pending stable-release changes
 
