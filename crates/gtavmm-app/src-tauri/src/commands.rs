@@ -2908,8 +2908,13 @@ fn reinstall_mod_with_optional_staging_impl(
 ) -> Result<gtavmm_core::install::InstallOutcome, String> {
     let (game_root, provider) = resolve_page_target(conn, game_path, mode)?;
     // OpenAI-Codex_app_architecture: Validate the workspace before inferring a saved role.
-    gtavmm_core::install::check_reinstall_page_and_roots(conn, mod_id, &game_root, provider.as_ref())
-        .map_err(|error| error.to_string())?;
+    gtavmm_core::install::check_reinstall_page_and_roots(
+        conn,
+        mod_id,
+        &game_root,
+        provider.as_ref(),
+    )
+    .map_err(|error| error.to_string())?;
     // OpenAI-Codex_lspdfr_role_app: Recover the recorded destination before core classification/uninstall.
     let role = crate::install_role::infer_saved_role(conn, mod_id, &game_root)?;
     if let Some(role) = role {
@@ -5544,25 +5549,22 @@ mod tests {
         .unwrap();
         let id = conn.last_insert_rowid();
 
-        let error = reinstall_confirmation_target(
-            &conn,
-            selected.path().to_str(),
-            "legacy-lspdfr",
-            id,
-        )
-        .unwrap_err();
-        assert!(error.contains("selected game root does not match"), "{error}");
         let error =
-            reinstall_confirmation_target(&conn, recorded.path().to_str(), "legacy-sp", id)
+            reinstall_confirmation_target(&conn, selected.path().to_str(), "legacy-lspdfr", id)
                 .unwrap_err();
-        assert!(error.contains("selected provider does not match"), "{error}");
-        let target = reinstall_confirmation_target(
-            &conn,
-            recorded.path().to_str(),
-            "legacy-lspdfr",
-            id,
-        )
-        .unwrap();
+        assert!(
+            error.contains("selected game root does not match"),
+            "{error}"
+        );
+        let error = reinstall_confirmation_target(&conn, recorded.path().to_str(), "legacy-sp", id)
+            .unwrap_err();
+        assert!(
+            error.contains("selected provider does not match"),
+            "{error}"
+        );
+        let target =
+            reinstall_confirmation_target(&conn, recorded.path().to_str(), "legacy-lspdfr", id)
+                .unwrap();
         assert_eq!(target.install_path, recorded.path().to_str().unwrap());
         assert!(target.files.is_empty());
     }
@@ -5581,9 +5583,11 @@ mod tests {
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        assert!(crate::install_role::infer_saved_role(&conn, id, selected.path())
-            .unwrap_err()
-            .contains("ambiguous"));
+        assert!(
+            crate::install_role::infer_saved_role(&conn, id, selected.path())
+                .unwrap_err()
+                .contains("ambiguous")
+        );
 
         let backup = work.path().join("backup");
         let recycle = work.path().join("recycle");
@@ -5600,7 +5604,10 @@ mod tests {
             true,
         )
         .unwrap_err();
-        assert!(error.contains("selected game root does not match"), "{error}");
+        assert!(
+            error.contains("selected game root does not match"),
+            "{error}"
+        );
         assert_eq!(status_of(&conn, id), "active");
         assert!(!backup.exists());
         assert!(!recycle.exists());
