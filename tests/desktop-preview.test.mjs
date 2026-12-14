@@ -85,6 +85,7 @@ test('desktop route defers app code to the isolated sandbox and keeps bilingual 
   assert.match(page, /canonical/);
   assert.match(page, /hreflang="zh-TW"/);
   assert.match(page, /hreflang="en"/);
+  assert.match(page, /rel="sitemap" href=\{base \+ 'sitemap-index\.xml'\}/);
 });
 
 test('desktop builder loads Vite before the React plugin and uses production defines', async () => {

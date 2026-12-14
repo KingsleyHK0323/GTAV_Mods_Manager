@@ -16,6 +16,7 @@
 - Distinguish the 18-locale homepage and lightweight `/demo/` from the bilingual React interface preview at `/desktop/` and `/en/desktop/`.
 - Fit the desktop preview below its persistent safety notice and keep first-run gates and dialogs within the available iframe viewport.
 - Stabilize hosted Chrome interactions by waiting for both sidebar `max-height` transitions and two-frame geometry/hit-test stability, positioning the desktop iframe fully in view, and inspecting the visible select for native option clicks. Keep one native WebDriver click and report non-sensitive geometry and scroll diagnostics.
+- Add the generated sitemap index link to both desktop preview routes and cover it in the bilingual SEO regression test.
 - Align the GitHub Pages origin and repository links with the current owner, and verify complete social preview image URLs in SEO checks.
 - Refresh bilingual guidance on supported modes, safety, privacy, downloads, DLL translation, and desktop app licensing.
 - Clarify that the core rejects executable file targets during installation.
