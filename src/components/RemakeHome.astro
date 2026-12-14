@@ -1,0 +1,203 @@
+---
+// OpenAI-Codex
+// OpenAI-Codex_Responsible: Website
+
+interface Props {
+  locale: 'zh-TW' | 'en';
+}
+
+const { locale } = Astro.props;
+const english = locale === 'en';
+const base = import.meta.env.BASE_URL;
+const localizedDocs = english ? base + 'en/' : base;
+const legalHref = localizedDocs + 'legal/';
+const desktopPreviewHref = base + (english ? 'en/desktop/?lang=en' : 'desktop/?lang=zh-TW');
+---
+
+<div id="site-shell" class="remake-site-shell">
+  <a class="skip-link" href="#main-content">{english ? 'Skip to main content' : '跳至主要內容'}</a>
+  <header class="site-header">
+    <a class="brand" href={base}>
+      <img src={base + 'assets/app-icon.jpg'} width="38" height="38" alt="" decoding="async" />
+      <span>GTAV Mods Manager</span>
+    </a>
+    <nav class="site-nav" aria-label={english ? 'Main navigation' : '主導覽'}>
+      <a href="#overview">{english ? 'Overview' : '概覽'}</a>
+      <a href="#workflow">{english ? 'Workflow' : '操作流程'}</a>
+      <a href="#support">{english ? 'Supported modes' : '支援模式'}</a>
+      <a href="#guides">{english ? 'Guides' : '使用指南'}</a>
+      <a href={legalHref}>{english ? 'Legal drafts' : '法務草稿'}</a>
+      <a href="https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases">{english ? 'Official releases' : '正式發行頁'}</a>
+    </nav>
+    <div class="fallback-languages">
+      <a href={base} lang="zh-TW">繁體中文</a>
+      <a href={base + 'en/'} lang="en">English</a>
+    </div>
+  </header>
+  <div class="language-warning" role="status" hidden></div>
+  <div id="main-content" class="site-main-content" tabindex="-1">
+    <section id="overview" class="hero-section fallback-hero">
+      <div class="hero-copy">
+        <p class="eyebrow">WINDOWS BETA · v1.0.0-beta</p>
+        <h1>{english ? 'See clearly before you manage your mods.' : '先看清楚，再管理模組。'}</h1>
+        <p class="hero-lead">
+          {english
+            ? 'GTAV Mods Manager is a Windows desktop Beta. Check GitHub Releases for current builds, supported modes, and limits.'
+            : 'GTAV Mods Manager 是 Windows 桌面版 Beta。最新版本、支援模式與限制請以 GitHub Releases 為準。'}
+        </p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases">
+            {english ? 'View official releases' : '查看正式發行頁'}
+          </a>
+          <a class="button button-secondary" href="#interactive-demo">{english ? 'Try the preview' : '操作介面預覽'}</a>
+        </div>
+        <p class="hero-fineprint">
+          {english ? 'An independent community project; not endorsed by Rockstar Games or other rights holders.' : '獨立社群專案；未獲 Rockstar Games 或其他權利人背書。'}
+        </p>
+      </div>
+      <figure class="hero-visual fallback-visual">
+        <img
+          src={base + 'assets/social-preview.jpg'}
+          width="1730"
+          height="909"
+          alt={english
+            ? 'GTAV Mods Manager by Kingsley: an orange V emblem over a city at dusk, with the project name and creator credit.'
+            : 'Kingsley 的 GTAV Mods Manager 橫幅：夕照城市上方有橙色 V 標誌，底部寫有專案名稱與作者署名。'}
+          decoding="async"
+          fetchpriority="high"
+        />
+      </figure>
+    </section>
+
+    <section class="not-content demo-stage section-wrap" id="interactive-demo" aria-labelledby="demo-stage-title">
+      <div class="section-heading demo-stage-heading">
+        <div>
+          <p class="eyebrow">{english ? 'MEMORY-ONLY PREVIEW' : '僅限記憶體的預覽'}</p>
+          <h2 id="demo-stage-title">{english ? 'Explore the desktop interface.' : '操作桌面版介面預覽。'}</h2>
+        </div>
+        <div class="demo-stage-actions">
+          <a class="text-link" href={base + (english ? 'en/' : '') + 'demo/'}>{english ? 'Open the 18-language preview' : '開啟 18 語介面預覽'}</a>
+          <a class="button button-secondary" href={desktopPreviewHref}>{english ? 'Desktop 1:1 preview' : '桌面版 1:1 預覽'}</a>
+        </div>
+      </div>
+      <p class="demo-safety-note">
+        <strong>{english ? 'Fictional sample data only.' : '僅使用虛構範例資料。'}</strong>
+        {english
+          ? ' The preview does not read or change game or system files, download content, collect credentials, or contact external services.'
+          : ' 此預覽不讀取或變更遊戲及系統檔案、不下載內容、不收集憑證，也不呼叫外部服務。'}
+      </p>
+      <div id="demo-root" class="not-content"></div>
+    </section>
+
+    <section class="workflow-section section-wrap" id="workflow">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">{english ? 'WORKFLOW' : '操作流程'}</p>
+          <h2>{english ? 'Review each step before acting.' : '每一步都先檢視再操作。'}</h2>
+          <p>{english ? 'The browser preview can only change fictional in-memory examples.' : '瀏覽器預覽只會變更虛構的記憶體範例。'}</p>
+        </div>
+      </div>
+      <ol class="workflow-line">
+        <li><span>01</span><div><h3>{english ? 'Legacy single-player' : 'Legacy 單機'}</h3><p>{english ? 'A supported development focus; check each mod and game version separately.' : '目前文件的主要開發範圍；請分別確認模組及遊戲版本。'}</p></div></li>
+        <li><span>02</span><div><h3>LSPDFR</h3><p>{english ? 'A separate sample mode with its own install conventions and limitations.' : '獨立的範例模式，安裝規則和限制各自不同。'}</p></div></li>
+        <li><span>03</span><div><h3>{english ? 'Locked or unavailable modes' : '鎖定或尚未提供的模式'}</h3><p>{english ? 'Enhanced and FiveM Server remain visibly restricted or disabled in the preview.' : 'Enhanced 與 FiveM Server 在預覽中維持鎖定或停用。'}</p></div></li>
+      </ol>
+    </section>
+
+    <section class="support-section section-wrap" id="support">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">{english ? 'WINDOWS DESKTOP BETA' : 'WINDOWS 桌面版 Beta'}</p>
+          <h2>{english ? 'Check the published scope.' : '查看已公布的支援範圍。'}</h2>
+          <p>{english ? 'The website preview is not the desktop App and does not establish compatibility.' : '網站預覽不是桌面 App，也不能確認相容性。'}</p>
+        </div>
+        <a class="button button-secondary" href={localizedDocs + 'release-status/'}>{english ? 'Release status and limits' : '發布狀態與限制'}</a>
+      </div>
+      <div class="release-detail">
+        <div><strong>{english ? 'Official release source' : '正式發行來源'}</strong><p>{english ? 'Use the project’s GitHub Releases page for actual packages and current release notes.' : '實際安裝套件及最新發行說明請查看專案 GitHub Releases。'}</p></div>
+        <a class="text-link" href="https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases">GitHub Releases</a>
+      </div>
+    </section>
+
+    <section class="guides-section section-wrap" id="guides">
+      <div class="section-heading">
+        <div><p class="eyebrow">{english ? 'GUIDES' : '使用指南'}</p><h2>{english ? 'Product guides and reference.' : '產品指南與參考資料。'}</h2><p>{english ? 'The interface supports 18 languages. Full product documentation is currently available in English and Traditional Chinese.' : '介面支援 18 種語言；完整產品文件目前提供英文與繁體中文。'}</p></div>
+      </div>
+      <div class="guide-links">
+        <a href={localizedDocs + 'quick-start/'}><span>01</span><strong>{english ? 'Quick start' : '快速開始'}</strong><span aria-hidden="true">↗</span></a>
+        <a href={localizedDocs + 'release-status/'}><span>02</span><strong>{english ? 'Release status' : '發布狀態'}</strong><span aria-hidden="true">↗</span></a>
+        <a href={localizedDocs + 'supported-modes/'}><span>03</span><strong>{english ? 'Supported modes' : '支援模式'}</strong><span aria-hidden="true">↗</span></a>
+        <a href={localizedDocs + 'privacy/'}><span>04</span><strong>{english ? 'App privacy guide' : 'App 隱私指南'}</strong><span aria-hidden="true">↗</span></a>
+        <a href={localizedDocs + 'demo/'}><span>05</span><strong>{english ? 'Interactive preview' : '互動介面預覽'}</strong><span aria-hidden="true">↗</span></a>
+        <a href={legalHref}><span>06</span><strong>{english ? 'Website legal drafts' : '網站法務草稿'}</strong><span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+
+    <section class="contact-section section-wrap" id="contact">
+      <div><p class="eyebrow">{english ? 'CONTACT' : '聯絡'}</p><h2>{english ? 'Project links' : '專案聯絡方式'}</h2><p>{english ? 'For project feedback or rights requests, use the public project channels.' : '專案意見或權利通知請使用公開聯絡管道。'}</p></div>
+      <div class="contact-links">
+        <a href="https://github.com/KingsleyHK0323">GitHub</a>
+        <a href="https://discord.gg/aaUQVJeCgC">Discord</a>
+        <a href="mailto:kingsleygithub@outlook.com">kingsleygithub@outlook.com</a>
+      </div>
+    </section>
+  </div>
+  <footer class="site-footer">
+    <div class="footer-primary"><a class="brand" href={base}><img src={base + 'assets/app-icon.jpg'} width="32" height="32" alt="" loading="lazy" /><span>GTAV Mods Manager</span></a><span>© 2026 Kingsley</span><p>{english ? 'Legal text is a draft for owner review; no claim of legal compliance is made.' : '法律內容為待權利人核定的草稿；本網站不宣稱已符合法規。'}</p></div>
+    <div class="footer-links"><strong>{english ? 'Website legal drafts' : '網站法務草稿'}</strong>
+      <a href={legalHref + '#legal-terms'}>{english ? 'Terms' : '條款'}</a><a href={legalHref + '#legal-privacy'}>{english ? 'Privacy' : '隱私'}</a><a href={legalHref + '#legal-cookies'}>{english ? 'Cookies and storage' : 'Cookies 與儲存'}</a><a href={legalHref + '#legal-disclaimer'}>{english ? 'Disclaimer' : '免責'}</a><a href={legalHref + '#legal-copyright'}>{english ? 'Copyright' : '版權'}</a><a href={legalHref + '#legal-community'}>{english ? 'Community' : '社群守則'}</a><a href={legalHref + '#legal-affiliate'}>{english ? 'Affiliate disclosure' : '利益關係揭露'}</a><a href={legalHref + '#legal-accessibility'}>{english ? 'Accessibility' : '無障礙'}</a>
+    </div>
+    <div class="footer-links"><strong>{english ? 'Resources' : '資源'}</strong><a href={localizedDocs + 'quick-start/'}>{english ? 'Quick start' : '快速開始'}</a><a href={localizedDocs + 'demo/'}>{english ? 'Interactive preview' : '互動介面預覽'}</a><a href="https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases">{english ? 'Official releases' : '正式發行頁'}</a></div>
+  </footer>
+</div>
+
+<style is:global>
+  body:has(#site-shell) {
+    overflow-x: clip;
+  }
+  body:has(#site-shell) .page {
+    min-height: 100svh;
+  }
+  body:has(#site-shell) header.header,
+  body:has(#site-shell) nav.sidebar,
+  body:has(#site-shell) #starlight__sidebar,
+  body:has(#site-shell) .right-sidebar-container,
+  body:has(#site-shell) footer.docs-footer {
+    display: none !important;
+  }
+  body:has(#site-shell) .main-frame,
+  body:has(#site-shell) .main-frame > div,
+  body:has(#site-shell) .main-pane,
+  body:has(#site-shell) main {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    margin: 0;
+    padding: 0 !important;
+  }
+  body:has(#site-shell) .content-panel,
+  body:has(#site-shell) .sl-container,
+  body:has(#site-shell) .sl-markdown-content {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    margin: 0;
+    padding: 0 !important;
+    border: 0;
+  }
+  body:has(#site-shell) .sl-markdown-content > :first-child {
+    margin-block-start: 0;
+  }
+  body:has(#site-shell) #site-shell,
+  body:has(#site-shell) .site-main-content {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+</style>
+
+<script>
+  import '../styles/website-remake.css';
+  import '../styles/desktop-demo.css';
+  import '../scripts/remake/assets/app.mjs';
+</script>

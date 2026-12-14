@@ -34,11 +34,31 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Install website dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check out pinned App interface source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KingsleyHK0323/GTAV_Mods_Manager
+          ref: 9d18595b638855102b63222c84c87d5698f33301
+          path: .desktop-app-source
+          persist-credentials: false
+          sparse-checkout: crates/gtavmm-app/**
+          sparse-checkout-cone-mode: false
+      - name: Install pinned App interface dependencies
+        run: npm ci --prefix .desktop-app-source/crates/gtavmm-app --ignore-scripts --no-audit --no-fund
       - name: Audit resolved dependencies
         run: npm audit --audit-level=high
       - name: Build static website
-        run: npm run build
+        env:
+          GTAVMM_DESKTOP_APP_ROOT: .desktop-app-source/crates/gtavmm-app
+          GTAVMM_REQUIRE_DESKTOP_PREVIEW: '1'
+        run: node scripts/build-site.mjs
+      - name: Run offline unit tests on pull requests
+        if: github.event_name == 'pull_request'
+        run: node --test tests/*.test.mjs
+      - name: Run isolated hosted Chrome checks on pull requests
+        if: github.event_name == 'pull_request'
+        run: node scripts/hosted-browser-check.mjs
       - name: Verify bilingual SEO output
         run: |
           node --input-type=module <<'NODE'
@@ -46,7 +66,7 @@ jobs:
           import { readFile, readdir } from 'node:fs/promises';
 
           const base = 'https://kingsleyhk0323.github.io/GTAV_Mods_Manager';
-          const routes = ['', 'demo', 'quick-start', 'installing-mods', 'language-conversion', 'managing-mods', 'download', 'supported-modes', 'safety', 'privacy', 'licenses', 'faq'];
+          const routes = ['', 'demo', 'desktop', 'quick-start', 'release-status', 'installing-mods', 'language-conversion', 'managing-mods', 'download', 'supported-modes', 'safety', 'privacy', 'licenses', 'legal', 'faq'];
           const cases = routes.flatMap((slug) => {
             const path = slug ? `/${slug}/` : '/';
             const englishPath = `/en${path}`;

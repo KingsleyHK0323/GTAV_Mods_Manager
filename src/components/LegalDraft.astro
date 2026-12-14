@@ -1,0 +1,125 @@
+---
+// OpenAI-Codex
+// OpenAI-Codex_Responsible: Website
+
+import { LEGAL_COPY } from '../scripts/remake/assets/legal.mjs';
+
+interface Props {
+  locale: 'zh-TW' | 'en';
+}
+
+const { locale } = Astro.props;
+const english = locale === 'en';
+const base = import.meta.env.BASE_URL;
+const localePrefix = english ? 'en/' : '';
+const keys = ['terms', 'privacy', 'cookies', 'disclaimer', 'copyright', 'community', 'affiliate', 'accessibility'] as const;
+const titles = {
+  en: {
+    terms: 'Terms of Service',
+    privacy: 'Privacy Policy',
+    cookies: 'Cookies and Storage',
+    disclaimer: 'Disclaimer',
+    copyright: 'Copyright and Takedown',
+    community: 'Community Guidelines',
+    affiliate: 'Affiliate Disclosure',
+    accessibility: 'Accessibility Statement',
+  },
+  'zh-TW': {
+    terms: '服務條款',
+    privacy: '隱私政策',
+    cookies: 'Cookie 與瀏覽器儲存',
+    disclaimer: '免責聲明',
+    copyright: '版權與下架申請',
+    community: '社群守則',
+    affiliate: '利益關係揭露',
+    accessibility: '無障礙聲明',
+  },
+} as const;
+const copy = LEGAL_COPY[locale];
+---
+
+<article class="website-legal-document" lang={locale}>
+  <p class="website-legal-draft" role="note">
+    {english
+      ? 'Draft for owner review · Last updated: December 13, 2026 · These texts have not been approved as final terms or a compliance statement.'
+      : '待權利人核定草稿 · 更新日期：2026 年 12 月 13 日 · 本文尚未核准為正式條款或合規聲明。'}
+  </p>
+  <p>
+    {english
+      ? 'Full website legal text is provided in English and Traditional Chinese only. The 18-language interface does not replace these texts.'
+      : '網站法務全文目前僅提供英文與繁體中文。18 語介面翻譯不取代這些法務內容。'}
+  </p>
+  <nav class="website-legal-index" aria-label={english ? 'Website legal sections' : '網站法務章節'}>
+    {keys.map((key) => <a href={'#legal-' + key}>{titles[locale][key]}</a>)}
+  </nav>
+
+  {keys.map((key) => (
+    <section id={'legal-' + key} class="website-legal-section" aria-labelledby={'title-' + key}>
+      <h2 id={'title-' + key}>{titles[locale][key]}</h2>
+      {copy[key].paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      {'list' in copy[key] && copy[key].list && (
+        <ul>{copy[key].list.map((item) => <li>{item}</li>)}</ul>
+      )}
+      {key === 'privacy' && (
+        <p class="website-legal-references">
+          {english ? 'Hosting and provider references: ' : '託管與服務提供者資料：'}
+          <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages" rel="noopener noreferrer">
+            {english ? 'GitHub Pages information' : 'GitHub Pages 說明'}
+          </a>
+          {' · '}
+          <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener noreferrer">
+            {english ? 'GitHub privacy statement' : 'GitHub 隱私聲明'}
+          </a>
+          {' · '}
+          <a href="mailto:kingsleygithub@outlook.com">kingsleygithub@outlook.com</a>
+        </p>
+      )}
+      {key === 'copyright' && (
+        <p class="website-legal-references">
+          <a href={base + localePrefix + 'licenses/'}>CC BY-NC-SA 4.0</a>
+          {' · '}
+          <a href={base + localePrefix + 'licenses/'}>PolyForm Noncommercial 1.0.0</a>
+        </p>
+      )}
+    </section>
+  ))}
+  <p class="website-legal-draft">
+    {english
+      ? 'All sections remain drafts pending the owner’s review. No legal compliance or accessibility certification is claimed.'
+      : '所有章節仍待權利人覆核；本網站不宣稱已符合法規或取得無障礙認證。'}
+  </p>
+</article>
+
+<style>
+  .website-legal-document {
+    max-width: 68rem;
+    margin-inline: auto;
+  }
+  .website-legal-draft {
+    border-inline-start: 0.3rem solid var(--sl-color-orange);
+    background: var(--sl-color-bg-inline-code);
+    padding: 0.9rem 1rem;
+  }
+  .website-legal-index {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+    margin-block: 1.5rem 2rem;
+    border-block: 1px solid var(--sl-color-hairline);
+    padding-block: 1rem;
+  }
+  .website-legal-section {
+    scroll-margin-block-start: 6rem;
+    margin-block: 2.5rem;
+  }
+  .website-legal-section h2 {
+    padding-block-end: 0.4rem;
+    border-block-end: 1px solid var(--sl-color-hairline);
+  }
+  .website-legal-references {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.55rem;
+    font-size: var(--sl-text-sm);
+  }
+</style>

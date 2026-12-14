@@ -1,98 +1,162 @@
 ---
 // OpenAI-Codex
 // OpenAI-Codex_Responsible: Website
+
 interface Props {
-	locale: 'zh-TW' | 'en';
+  locale: 'zh-TW' | 'en';
 }
 
 const { locale } = Astro.props;
 const english = locale === 'en';
 ---
 
-<section class="demo-workspace" data-demo-root data-locale={locale} aria-labelledby="demo-title">
-	<p class="folder-label">{english ? 'Sample data only' : '僅使用範例資料'}</p>
-	<h2 id="demo-title">{english ? 'Try the mod library.' : '試用模組清單。'}</h2>
-	<p>{english ? 'Search, filter, and change a sample item. Every change stays in this page’s memory.' : '搜尋、篩選並切換範例項目。所有操作只留在目前頁面的記憶體中。'}</p>
-	<div class="demo-safety-note" role="note">
-		<strong>{english ? 'This demo cannot access your game files.' : '此 Demo 不會存取你的遊戲檔案。'}</strong>
-		<span> {english ? 'It does not read folders, install mods, call APIs from its controls, or save your actions.' : '它不會讀取資料夾、安裝模組、由操作介面呼叫 API 或儲存你的操作。'}</span>
-	</div>
-
-	<div class="demo-toolbar">
-		<label class="demo-field" for="demo-search">
-			{english ? 'Find a sample mod' : '搜尋範例模組'}
-			<input id="demo-search" type="search" autocomplete="off" data-demo-search placeholder={english ? 'Search by name or category' : '依名稱或分類搜尋'} />
-		</label>
-		<label class="demo-field" for="demo-filter">
-			{english ? 'Show status' : '顯示狀態'}
-			<select id="demo-filter" data-demo-filter>
-				<option value="all">{english ? 'All items' : '所有項目'}</option>
-				<option value="enabled">{english ? 'Enabled' : '已啟用'}</option>
-				<option value="disabled">{english ? 'Disabled' : '已停用'}</option>
-			</select>
-		</label>
-		<button class="demo-button demo-button-primary" type="button" data-demo-install>{english ? 'Preview sample install' : '預覽範例安裝'}</button>
-		<button class="demo-button" type="button" data-demo-reset>{english ? 'Reset demo' : '重設 Demo'}</button>
-	</div>
-	<p class="demo-operation-note">{english ? 'Reset demo restores the sample list and clears activity. Clear history keeps the list unchanged. Changes disappear when you leave or reload this page.' : '重設 Demo 會還原範例清單並清除操作摘要；清除記錄不會改變清單。離開或重新載入頁面後，變更會消失。'}</p>
-
-	<p class="sr-only" id="demo-instructions" data-demo-instructions>{english ? 'Use the Options button, right-click a row, or press Shift plus F10 to open row actions.' : '使用「選項」按鈕、在項目上按右鍵，或按 Shift 加 F10 開啟項目操作。'}</p>
-	<div class="demo-summary">
-		<span><strong data-summary-total>3</strong> <span data-summary-total-label>{english ? 'sample items' : '個範例項目'}</span></span>
-		<span><strong data-summary-enabled>2</strong> <span data-summary-enabled-label>{english ? 'enabled' : '個已啟用'}</span></span>
-		<span><strong data-summary-disabled>1</strong> <span data-summary-disabled-label>{english ? 'disabled' : '個已停用'}</span></span>
-	</div>
-
-	<div class="demo-table-wrap">
-		<table class="demo-table" aria-describedby="demo-instructions">
-			<thead>
-				<tr>
-					<th scope="col">{english ? 'Mod' : '模組'}</th>
-					<th scope="col">{english ? 'Language' : '語言'}</th>
-					<th scope="col">{english ? 'Status' : '狀態'}</th>
-					<th scope="col"><span class="sr-only">{english ? 'Actions' : '操作'}</span></th>
-				</tr>
-			</thead>
-			<tbody data-demo-list>
-				<tr><td colspan="4">{english ? 'Loading sample list…' : '正在載入範例清單…'}</td></tr>
-			</tbody>
-		</table>
-	</div>
-
-	<section class="demo-history" aria-labelledby="demo-history-title">
-		<div class="demo-history-heading">
-			<h3 id="demo-history-title">{english ? 'Session activity' : '本次操作摘要'}</h3>
-			<button class="demo-button" type="button" data-demo-history-clear disabled>{english ? 'Clear history' : '清除記錄'}</button>
-		</div>
-		<p class="demo-history-empty" data-demo-history-empty>{english ? 'No actions yet.' : '目前尚無操作。'}</p>
-		<ol class="demo-history-list" data-demo-history-list hidden></ol>
-	</section>
-
-	<div class="demo-context-menu" role="menu" aria-label={english ? 'Sample mod actions' : '範例模組操作'} data-context-menu hidden>
-		<button class="demo-menu-item" type="button" role="menuitem" data-menu-toggle></button>
-		<button class="demo-menu-item" type="button" role="menuitem" data-menu-details>{english ? 'View details' : '查看詳細資料'}</button>
-	</div>
-
-	<dialog class="demo-dialog" aria-labelledby="install-dialog-title" data-install-dialog>
-		<h2 id="install-dialog-title">{english ? 'Review sample install' : '檢視範例安裝'}</h2>
-		<p>{english ? 'This adds one sample item to the list in this page only. No files will be read or changed.' : '這只會在目前頁面的清單中加入一個範例項目，不會讀取或變更任何檔案。'}</p>
-		<div class="dialog-actions">
-			<button class="demo-button demo-button-primary" type="button" data-install-confirm>{english ? 'Add sample item' : '加入範例項目'}</button>
-			<button class="demo-button" type="button" data-install-cancel>{english ? 'Cancel' : '取消'}</button>
-		</div>
-	</dialog>
-
-	<dialog class="demo-dialog" aria-labelledby="details-dialog-title" data-details-dialog>
-		<h2 id="details-dialog-title">{english ? 'Sample item details' : '範例項目詳細資料'}</h2>
-		<p data-details-copy></p>
-		<div class="dialog-actions">
-			<button class="demo-button" type="button" data-details-close>{english ? 'Close' : '關閉'}</button>
-		</div>
-	</dialog>
-	<p class="demo-toast" data-demo-announcement aria-live="polite"></p>
+<section class="not-content integrated-demo" data-integrated-demo data-default-locale={locale} aria-labelledby="integrated-demo-title">
+  <div class="integrated-demo-heading">
+    <div>
+      <p class="integrated-demo-eyebrow">{english ? 'MEMORY-ONLY INTERFACE PREVIEW' : '僅限記憶體的介面預覽'}</p>
+      <h2 id="integrated-demo-title">{english ? 'GTAV Mods Manager desktop preview' : 'GTAV Mods Manager 桌面版預覽'}</h2>
+      <p>{english ? 'Explore sample modes, the install wizard, profiles, tools, and settings. All changes reset when this page reloads.' : '瀏覽範例模式、安裝精靈、設定檔、工具與設定。重新載入頁面後，所有變更都會重設。'}</p>
+    </div>
+    <label class="integrated-demo-language" for="integrated-demo-language">
+      <span>{english ? 'Interface language' : '介面語言'}</span>
+      <select id="integrated-demo-language" data-integrated-demo-language></select>
+    </label>
+  </div>
+  <p class="integrated-demo-note" data-integrated-demo-note role="status" aria-live="polite">
+    {english
+      ? 'Fictional in-memory sample data only. This preview does not access game or system files, download content, collect credentials, accept legal terms, or call external services.'
+      : '僅使用虛構的記憶體範例資料。此預覽不存取遊戲或系統檔案、不下載內容、不收集憑證、不接受法律條款，也不呼叫外部服務。'}
+  </p>
+  <div id="demo-root" class="not-content integrated-demo-root" data-integrated-demo-root></div>
 </section>
 
-<script>
-	import '../scripts/demo.js';
-</script>
+<style>
+  .integrated-demo {
+    margin: 2rem 0 3rem;
+  }
+  .integrated-demo-heading {
+    display: flex;
+    align-items: end;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-block: 1rem;
+  }
+  .integrated-demo-heading h2 {
+    margin: 0 0 0.45rem;
+    font-size: clamp(1.4rem, 2.6vw, 2rem);
+  }
+  .integrated-demo-heading p {
+    margin-block: 0.35rem;
+    color: var(--sl-color-gray-2);
+  }
+  .integrated-demo-eyebrow {
+    color: var(--sl-color-orange-high) !important;
+    font-size: var(--sl-text-xs);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  .integrated-demo-language {
+    display: grid;
+    min-width: min(15rem, 100%);
+    gap: 0.35rem;
+    font-size: var(--sl-text-sm);
+  }
+  .integrated-demo-language select {
+    min-height: 2.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.45rem;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-text);
+    padding-inline: 0.7rem;
+    font: inherit;
+  }
+  .integrated-demo-note {
+    border-inline-start: 0.3rem solid var(--sl-color-orange);
+    background: var(--sl-color-bg-inline-code);
+    padding: 0.8rem 1rem;
+  }
+  .integrated-demo-root {
+    min-width: 0;
+    margin-block-start: 1rem;
+  }
+  @media (max-width: 38rem) {
+    .integrated-demo-heading {
+      align-items: stretch;
+      flex-direction: column;
+    }
+    .integrated-demo-language {
+      min-width: 0;
+    }
+  }
+</style>
 
+<script>
+  import '../styles/desktop-demo.css';
+  import { mountDemo } from '../scripts/remake/demo/index.mjs';
+  import { shouldDisposeDemoOnPageHide } from '../scripts/remake/demo/lifecycle.mjs';
+  import {
+    LOCALE_NAMES,
+    SUPPORTED_LOCALES,
+    directionFor,
+    messages,
+    resolveLocale,
+  } from '../scripts/remake/assets/i18n.mjs';
+
+  const component = document.querySelector('[data-integrated-demo]');
+  const root = component?.querySelector('[data-integrated-demo-root]');
+  const select = component?.querySelector('[data-integrated-demo-language]');
+  const defaultLocale = component?.getAttribute('data-default-locale') === 'en' ? 'en' : 'zh-TW';
+  let disposeDemo = null;
+  let locale = defaultLocale;
+
+  if (component && root && select instanceof HTMLSelectElement) {
+    function getLocale() {
+      const url = new URL(location.href);
+      const requested = url.searchParams.get('lang');
+      if (requested !== null && SUPPORTED_LOCALES.includes(requested)) return requested;
+      if (requested === null && /\/en\/demo\/?$/.test(location.pathname)) return 'en';
+      return defaultLocale;
+    }
+
+    function renderDemo(focusLanguage = false) {
+      locale = getLocale();
+      const copy = messages[locale];
+      document.documentElement.lang = locale;
+      document.documentElement.dir = directionFor(locale);
+      document.title = copy.workspaceTitle + ' — GTAV Mods Manager';
+      const title = component.querySelector('#integrated-demo-title');
+      if (title) title.textContent = copy.workspaceTitle;
+      const label = select.labels?.[0];
+      if (label) label.firstElementChild && (label.firstElementChild.textContent = copy.languageLabel);
+      select.setAttribute('aria-label', copy.languageLabel);
+      select.replaceChildren(...SUPPORTED_LOCALES.map((code) => {
+        const option = document.createElement('option');
+        option.value = code;
+        option.textContent = LOCALE_NAMES[code];
+        option.selected = code === locale;
+        return option;
+      }));
+      const note = component.querySelector('[data-integrated-demo-note]');
+      if (note) note.textContent = copy.workspaceNote;
+      disposeDemo?.();
+      root.replaceChildren();
+      disposeDemo = mountDemo(root, { locale });
+      if (focusLanguage) select.focus({ preventScroll: true });
+    }
+
+    select.addEventListener('change', () => {
+      const url = new URL(location.href);
+      url.searchParams.set('lang', select.value);
+      history.pushState(null, '', url.href);
+      renderDemo(true);
+    });
+    window.addEventListener('popstate', () => renderDemo());
+    window.addEventListener('pagehide', (event) => {
+      if (shouldDisposeDemoOnPageHide(event)) disposeDemo?.();
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && !root.hasChildNodes()) renderDemo();
+    });
+    renderDemo();
+  }
+</script>
