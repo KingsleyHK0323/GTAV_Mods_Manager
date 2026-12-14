@@ -1,0 +1,30 @@
+{
+  "name": "@kingsleyhk0323/gtavmm-release-assets",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline SHA-256 manifest checks for GTAV Mods Manager release assets",
+  "type": "module",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Kingsley",
+  "_codex_signature": "OpenAI-Codex_Release & DevOps Manager",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KingsleyHK0323/GTAV_Mods_Manager.git",
+    "directory": "packages/release-asset-audit"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "gtavmm-release-assets": "./bin/gtavmm-release-assets.mjs"
+  },
+  "files": [
+    "bin/gtavmm-release-assets.mjs",
+    "lib/release-assets.mjs",
+    "README.md",
+    "LICENSE"
+  ]
+}

@@ -1,0 +1,66 @@
+# OpenAI-Codex: Run offline helper checks and a read-only PR API documentation preview.
+name: Repository automation validation
+
+on:
+  pull_request:
+    branches: [Source_Code]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+  schedule:
+    - cron: '27 5 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-automation-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  helper-tests:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/Source_Code')
+    name: Helpers on ${{ matrix.os }} with Node.js ${{ matrix.node-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [22, 24]
+    steps:
+      - name: Check out pull request source without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Run offline automation helper tests
+        run: node .github/scripts/run-automation-script-tests.mjs
+
+  api-docs-preview:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.event_name == 'pull_request'
+    name: Core API documentation preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out pull request source without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Generate Core API Markdown for this commit
+        run: node .github/scripts/generate-api-docs.mjs --source-root . --out "$RUNNER_TEMP/GTAV-Mods-Manager-Core-API.md" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_SHA"
+      - name: Upload the Markdown preview for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-api-preview-${{ github.event.pull_request.number }}-${{ github.sha }}
+          path: ${{ runner.temp }}/GTAV-Mods-Manager-Core-API.md
+          if-no-files-found: error
+          retention-days: 1

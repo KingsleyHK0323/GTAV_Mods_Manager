@@ -162,6 +162,12 @@
 - Rejected absolute, drive-prefixed, and parent-directory paths in 7z archive entries before extracting them.
 - Restricted the text editor to existing, non-protected INI/XML/JSON/META/CFG/TXT files with absolute paths and a 5 MiB size limit; symbolic links are rejected.
 
+- Add opt-in repository automation for issue intake, first-contribution welcomes, path labels, stale issue review, maintainer-confirmed Discussion bug tracking, Dependabot native auto-merge requests, and Source_Code maintenance draft PRs. Stale closures, Dependabot auto-merge requests, and maintenance writeback remain disabled until their repository variables and required policy inputs are configured; Wiki API sync is manual and requires the protected approval environment. Cross-repository release dispatch and Project V2 status synchronization remain unregistered and disabled.
+- Add read-only pull-request validation on Ubuntu, Windows, and macOS with Node.js 22 and 24, dynamic discovery of all `.github/scripts` unit tests, and read-only CodeQL analysis with result and database uploads disabled. Add unsigned Windows installer, Linux `.deb` and executable archive, and macOS `.dmg` hosted build artifacts with one-day retention; the macOS path is build-only.
+- Add a tag-triggered release-title attachment from paginated commit comparisons while preserving the native release description, plus a bounded README release block that can be updated only through a reviewed draft maintenance PR.
+- Refresh locked dependencies with `zip` 9.9.0, `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, `glib` 0.22.11, `rustls` 0.23.49, `cookie` 0.18.4, and the Tauri npm packages `@tauri-apps/api` 2.13.0, CLI 2.13.1, dialog 2.9.0, and opener 2.7.3.
+- Clarify that `.github/CODEOWNERS` routes path-based review, `.github/examples/` holds unregistered disabled workflow templates, and `packages/release-asset-audit` checks release assets without publishing packages.
+
 ## [1.0.0] - 2026-10-28 (prepared locally; not yet tagged or released)
 <!-- Anthropic-Claude_Code_Responsible: Source_Code -->
 

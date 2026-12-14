@@ -1,0 +1,7 @@
+# OpenAI-Codex
+# Route reviews to the repository owner. The pull request author cannot approve their own work.
+/.github/ @KingsleyHK0323
+/Cargo.toml @KingsleyHK0323
+/Cargo.lock @KingsleyHK0323
+/crates/ @KingsleyHK0323
+/packages/ @KingsleyHK0323

@@ -1,0 +1,40 @@
+# OpenAI-Codex: Manual Wiki synchronization requires the protected wiki-sync-approval environment.
+name: Approved Wiki API documentation sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-api-sync-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync-approved-page:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_APPROVED_WIKI_SYNC == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: wiki-sync-approval
+    permissions:
+      contents: read
+    steps:
+      - name: Check out exact trusted Source_Code commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Generate and synchronize only the API reference after environment approval
+        env:
+          GTAVMM_ENABLE_APPROVED_WIKI_SYNC: ${{ vars.GTAVMM_ENABLE_APPROVED_WIKI_SYNC }}
+          GTAVMM_WIKI_SYNC_TOKEN: ${{ secrets.GTAVMM_WIKI_SYNC_TOKEN }}
+        run: node .github/scripts/sync-wiki-api-docs.mjs

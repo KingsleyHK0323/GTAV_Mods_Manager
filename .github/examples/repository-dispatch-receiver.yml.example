@@ -1,0 +1,61 @@
+# OpenAI-Codex
+# Dormant validation-only template for a separately approved destination repository.
+name: Validate a GTAV Mods Manager release notice
+on:
+  repository_dispatch:
+    types: [gtavmm.release-published]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.repository != 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      vars.RELEASE_DISPATCH_RECEIVE_ENABLED == 'true' &&
+      vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY != '' &&
+      github.repository == vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY &&
+      vars.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER != '' &&
+      vars.RELEASE_DISPATCH_ALLOWED_RECEIVERS != '' &&
+      vars.RELEASE_DISPATCH_SENDER_ID != '' &&
+      github.event.sender.login == 'KingsleyHK0323'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Check the event identity and payload without running release code
+        env:
+          RELEASE_DISPATCH_RECEIVE_ENABLED: ${{ vars.RELEASE_DISPATCH_RECEIVE_ENABLED }}
+          RELEASE_DISPATCH_RECEIVER_REPOSITORY: ${{ vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY }}
+          RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER: ${{ vars.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER }}
+          RELEASE_DISPATCH_ALLOWED_RECEIVERS: ${{ vars.RELEASE_DISPATCH_ALLOWED_RECEIVERS }}
+          RELEASE_DISPATCH_SENDER_ID: ${{ vars.RELEASE_DISPATCH_SENDER_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile } from 'node:fs/promises';
+          import { SOURCE_REPOSITORY, EVENT_TYPE, createDispatchRequest, validateDestinationTrust }
+            from './.github/scripts/release-dispatch/release-dispatch.mjs';
+          const env = process.env;
+          const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'));
+          if (env.RELEASE_DISPATCH_RECEIVE_ENABLED !== 'true' ||
+              env.GITHUB_EVENT_NAME !== 'repository_dispatch' || event.action !== EVENT_TYPE ||
+              env.GITHUB_REPOSITORY !== env.RELEASE_DISPATCH_RECEIVER_REPOSITORY ||
+              event.repository?.full_name !== env.GITHUB_REPOSITORY ||
+              event.sender?.login !== 'KingsleyHK0323' || !Number.isSafeInteger(event.sender?.id) ||
+              event.sender.id <= 0 || String(event.sender.id) !== env.RELEASE_DISPATCH_SENDER_ID) {
+            throw new Error('Unexpected receiver or sender identity.');
+          }
+          validateDestinationTrust({
+            sourceRepository: SOURCE_REPOSITORY,
+            destinationRepository: env.GITHUB_REPOSITORY,
+            expectedOwner: env.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER,
+            allowedDestinations: env.RELEASE_DISPATCH_ALLOWED_RECEIVERS,
+          });
+          const request = createDispatchRequest(event.client_payload);
+          console.log('Validated event', request.client_payload.event_id);
+          NODE

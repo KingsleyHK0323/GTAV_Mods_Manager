@@ -1,0 +1,36 @@
+# OpenAI-Codex: Generate a read-only title attachment after a version tag is pushed.
+name: Release commit-title preview
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out tagged commit without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Read exact published-release and commit comparison pages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-notes-preview.mjs
+      - name: Upload review-only title attachment
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-title-preview-${{ github.ref_name }}-${{ github.sha }}
+          path: ${{ runner.temp }}/CHANGELOG-COMMITS.md
+          if-no-files-found: error
+          retention-days: 1

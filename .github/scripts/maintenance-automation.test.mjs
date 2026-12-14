@@ -1,0 +1,259 @@
+// OpenAI-Codex
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  assertReadmeMarkerScope,
+  buildMaintenancePlan,
+  createOrReuseDraftMaintenancePr,
+  isTrustedWritebackContext,
+} from './maintenance-automation.mjs';
+import {
+  applyReadmeReleaseUpdate,
+  assertRegularUnlinkedPath,
+  readGitPreviewInputs,
+} from './maintenance-preview.mjs';
+import { validateWritebackPreflight } from './maintenance-writeback.mjs';
+import { updateRelease } from './release-readme.mjs';
+
+const repository = 'KingsleyHK0323/GTAV_Mods_Manager';
+const baseSha = 'a'.repeat(40);
+const headSha = 'b'.repeat(40);
+const filePath = 'crates/gtavmm-core/src/lib.rs';
+
+function fsInfo(kind, link = false) {
+  return {
+    isDirectory: () => kind === 'directory',
+    isFile: () => kind === 'file',
+    isSymbolicLink: () => link,
+  };
+}
+
+function pathStat(root, target, linkTarget = null) {
+  return candidate => {
+    if (candidate === root) return fsInfo('directory');
+    if (linkTarget === candidate) return fsInfo('file', true);
+    if (candidate === target) return fsInfo('file');
+    return fsInfo('directory');
+  };
+}
+
+function makePlan(overrides = {}) {
+  return buildMaintenancePlan({
+    kind: 'rustfmt', baseSha, repository, ref: 'refs/heads/Source_Code',
+    eventName: 'push', enabled: true,
+    files: [{ path: filePath, content: 'pub fn changed() {}\n' }],
+    trackedRustPaths: [filePath],
+    ...overrides,
+  });
+}
+
+function blobSha(content) {
+  const bytes = Buffer.from(content, 'utf8');
+  return createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+}
+
+function makeReuseApi(plan, overrides = {}) {
+  const expectedSha = blobSha(plan.files[0].content);
+  const baseTreeSha = 'c'.repeat(40);
+  const branchTreeSha = 'd'.repeat(40);
+  const pr = {
+    node_id: 'PR_node_121',
+    state: 'open',
+    draft: true,
+    head: { ref: plan.branch, sha: headSha, repo: { full_name: repository } },
+    base: { ref: 'Source_Code', sha: plan.baseSha, repo: { full_name: repository } },
+    html_url: 'https://github.com/KingsleyHK0323/GTAV_Mods_Manager/pull/121',
+  };
+  let listCount = 0;
+  const api = {
+    createdBranches: 0,
+    createdPullRequests: 0,
+    async listPullRequests() {
+      listCount += 1;
+      return overrides.pullRequests?.(listCount, pr) ?? [structuredClone(pr)];
+    },
+    async getBranch(branch) {
+      if (branch === 'Source_Code') return { sha: overrides.baseHead ?? plan.baseSha };
+      if (branch === plan.branch) return { sha: overrides.branchHead ?? headSha };
+      return null;
+    },
+    async getCommit(sha) {
+      if (sha === plan.baseSha) return { sha, tree: { sha: baseTreeSha }, parents: [] };
+      if (sha === headSha) return { sha, tree: { sha: branchTreeSha }, parents: [{ sha: plan.baseSha }] };
+      return { sha, tree: { sha: branchTreeSha }, parents: [{ sha: plan.baseSha }] };
+    },
+    async getTree(sha) {
+      if (sha === baseTreeSha) return { truncated: false, tree: [{ path: filePath, mode: '100644', type: 'blob', sha: 'e'.repeat(40) }] };
+      return {
+        truncated: false,
+        tree: [{ path: filePath, mode: '100644', type: 'blob', sha: overrides.branchBlobSha ?? expectedSha }],
+      };
+    },
+    async createBranchCommit() { api.createdBranches += 1; return { sha: headSha }; },
+    async createDraftPullRequest() { api.createdPullRequests += 1; return structuredClone(pr); },
+  };
+  return api;
+}
+
+test('writeback trusts only push, schedule, and manual dispatch on Source_Code', () => {
+  for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
+    assert.equal(isTrustedWritebackContext({ repository, ref: 'refs/heads/Source_Code', eventName, enabled: true }), true);
+  }
+  for (const eventName of ['pull_request', 'pull_request_target', 'workflow_run', 'repository_dispatch', 'unknown']) {
+    assert.equal(isTrustedWritebackContext({ repository, ref: 'refs/heads/Source_Code', eventName, enabled: true }), false);
+  }
+  assert.equal(isTrustedWritebackContext({ repository, ref: 'refs/heads/feature', eventName: 'push', enabled: true }), false);
+  assert.equal(isTrustedWritebackContext({ repository: 'fork/project', ref: 'refs/heads/Source_Code', eventName: 'push', enabled: true }), false);
+  assert.equal(isTrustedWritebackContext({ repository, ref: 'refs/heads/Source_Code', eventName: 'push', enabled: false }), false);
+});
+
+test('preflight requires a clean matching trusted checkout and validates Rust paths before formatting', () => {
+  const root = path.resolve('fake-checkout');
+  const calls = [];
+  const execFileSyncImpl = (_command, args, options) => {
+    calls.push(args);
+    if (args[0] === 'rev-parse') return baseSha;
+    if (args[0] === 'status') return Buffer.alloc(0);
+    if (args[0] === 'ls-files') {
+      assert.deepEqual(args, ['ls-files', '-z', '--', ':(glob)crates/**/*.rs']);
+      return Buffer.from(filePath + '\0');
+    }
+    throw new Error('Unexpected command.');
+  };
+  const target = path.join(root, ...filePath.split('/'));
+  assert.deepEqual(validateWritebackPreflight({
+    kind: 'rustfmt', repositoryRoot: root, baseSha, repository,
+    ref: 'refs/heads/Source_Code', eventName: 'push', enabled: true,
+    execFileSyncImpl, lstatSyncImpl: pathStat(root, target),
+  }), { status: 'preflight-ready', kind: 'rustfmt', baseSha });
+  assert.deepEqual(calls.map(args => args[0]), ['rev-parse', 'status', 'ls-files']);
+  assert.throws(() => validateWritebackPreflight({
+    kind: 'rustfmt', repositoryRoot: root, baseSha, repository,
+    ref: 'refs/pull/1/merge', eventName: 'pull_request_target', enabled: true,
+    execFileSyncImpl: () => { throw new Error('untrusted contexts must not execute git'); },
+  }), /trusted Source_Code context/);
+  assert.throws(() => validateWritebackPreflight({
+    kind: 'rustfmt', repositoryRoot: root, baseSha, repository,
+    ref: 'refs/heads/Source_Code', eventName: 'push', enabled: true,
+    execFileSyncImpl: (_command, args) => args[0] === 'rev-parse' ? baseSha : Buffer.from(' M README.md\0'),
+  }), /clean checkout/);
+});
+
+test('readGitPreviewInputs validates status, allowed paths, and ordinary files before reading content', () => {
+  const root = path.resolve('fake-checkout');
+  const absoluteFile = path.join(root, ...filePath.split('/'));
+  const calls = [];
+  const status = Buffer.from(' M ' + filePath + '\0');
+  const execFileSyncImpl = (_command, args) => {
+    calls.push('git:' + args[0] + ':' + (args[1] ?? ''));
+    if (args[0] === 'status') return status;
+    if (args[0] === 'ls-files') return Buffer.from(filePath + '\0');
+    if (args[0] === 'diff' && args.includes('--name-only')) return Buffer.from(filePath + '\0');
+    if (args[0] === 'diff') return Buffer.from('synthetic patch');
+    throw new Error('Unexpected git operation.');
+  };
+  const result = readGitPreviewInputs({
+    kind: 'rustfmt', repositoryRoot: root, baseSha, repository,
+    ref: 'refs/pull/56/merge', eventName: 'pull_request', enabled: false,
+    execFileSyncImpl,
+    lstatSyncImpl: candidate => {
+      calls.push('lstat');
+      return candidate === absoluteFile ? fsInfo('file') : fsInfo('directory');
+    },
+    readFileSyncImpl: candidate => { calls.push('read'); assert.equal(candidate, absoluteFile); return 'pub fn formatted() {}\n'; },
+  });
+  assert.equal(result.plan.changed, true);
+  assert.equal(result.plan.writebackAllowed, false);
+  assert.deepEqual(calls.slice(-2), ['read', 'git:diff:--binary']);
+  assert(calls.indexOf('read') > calls.lastIndexOf('lstat'));
+});
+
+test('untracked, disallowed, symlinked, or replaced maintenance paths are rejected before file reads', () => {
+  const root = path.resolve('fake-checkout');
+  const target = path.join(root, ...filePath.split('/'));
+  let reads = 0;
+  const base = {
+    kind: 'rustfmt', repositoryRoot: root, baseSha, repository,
+    ref: 'refs/pull/56/merge', eventName: 'pull_request', enabled: false,
+    readFileSyncImpl: () => { reads += 1; return ''; },
+  };
+  const runCase = (status, changed, lstatSyncImpl = candidate => candidate === target ? fsInfo('file') : fsInfo('directory')) =>
+    readGitPreviewInputs({
+      ...base, execFileSyncImpl: (_command, args) => {
+        if (args[0] === 'status') return Buffer.from(status);
+        if (args[0] === 'ls-files') return Buffer.from(filePath + '\0');
+        if (args[0] === 'diff' && args.includes('--name-only')) return Buffer.from(changed);
+        return Buffer.alloc(0);
+      },
+      lstatSyncImpl,
+    });
+  assert.throws(() => runCase('?? ' + filePath + '\0', filePath + '\0'), /addition|untracked/);
+  assert.throws(() => runCase(' M ../../outside.rs\0', '../../outside.rs\0'), /unsafe path/);
+  assert.throws(() => runCase(' M ' + filePath + '\0', filePath + '\0', candidate =>
+    candidate === target ? fsInfo('file', true) : fsInfo('directory')), /symbolic links/);
+  assert.equal(reads, 0);
+});
+
+test('README generation writes only the bounded release-marker block and rejects symlinks', async () => {
+  const readmePath = path.resolve('README.md');
+  const before = 'Top\n<!-- gtavmm-latest-release:start -->\nold\n<!-- gtavmm-latest-release:end -->\nBottom\n';
+  const release = { tag_name: 'v1.0.1', draft: false, published_at: '2026-12-03T12:00:00Z' };
+  const update = value => updateRelease(value, release);
+  const writes = [];
+  const result = await applyReadmeReleaseUpdate({
+    readmePath,
+    release,
+    updateRelease: update,
+    lstatImpl: async () => fsInfo('file'),
+    readFileImpl: async () => before,
+    writeFileImpl: async (_file, content) => writes.push(content),
+  });
+  assert.equal(result.changed, true);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /<!-- gtavmm-latest-release:start -->\n### Latest published release\n[\s\S]+<!-- gtavmm-latest-release:end -->/);
+  assert.equal(assertReadmeMarkerScope(before, writes[0], writes[0]), true);
+  const actualReadme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+  const actualUpdate = updateRelease(actualReadme, release);
+  assert.equal(assertReadmeMarkerScope(actualReadme, actualUpdate, actualUpdate), true);
+  assert.notEqual(actualReadme, actualUpdate);
+  let reads = 0;
+  await assert.rejects(applyReadmeReleaseUpdate({
+    readmePath, release: {}, updateRelease: update,
+    lstatImpl: async () => fsInfo('file', true),
+    readFileImpl: async () => { reads += 1; return before; },
+  }), /ordinary file/);
+  assert.equal(reads, 0);
+});
+
+test('an existing maintenance PR is reused only after current base/head, repositories, branch, and tree are rechecked', async () => {
+  const plan = makePlan();
+  const result = await createOrReuseDraftMaintenancePr(plan, makeReuseApi(plan));
+  assert.equal(result.status, 'reused');
+  assert.equal(result.pullRequest.node_id, 'PR_node_121');
+
+  const staleBase = makeReuseApi(plan, { baseHead: 'c'.repeat(40) });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, staleBase), /Source_Code changed/);
+  assert.equal(staleBase.createdPullRequests, 0);
+
+  const replacedHead = makeReuseApi(plan, { branchHead: 'f'.repeat(40) });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, replacedHead), /stale or replaced head/);
+
+  const replacedTree = makeReuseApi(plan, { branchBlobSha: 'f'.repeat(40) });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, replacedTree), /different change set|content does not match/);
+
+  const changedPrIdentity = makeReuseApi(plan, {
+    pullRequests: (count, pr) => [count === 1 ? structuredClone(pr) : { ...structuredClone(pr), node_id: 'PR_node_replaced' }],
+  });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, changedPrIdentity), /changed during verification/);
+  assert.equal(changedPrIdentity.createdPullRequests, 0);
+
+  const forkedPr = makeReuseApi(plan, {
+    pullRequests: (_count, pr) => [{
+      ...structuredClone(pr), head: { ...pr.head, repo: { full_name: 'untrusted/fork' } },
+    }],
+  });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, forkedPr), /unexpected maintenance pull request/);
+});

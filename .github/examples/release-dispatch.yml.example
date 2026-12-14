@@ -1,0 +1,42 @@
+# OpenAI-Codex
+# Dormant sender template. Requires an approved receiver and a protected environment.
+name: Notify the approved release receiver
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  notify:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.event.repository.default_branch == 'Source_Code' &&
+      github.ref_type == 'tag' &&
+      github.event.release.draft == false &&
+      vars.RELEASE_DISPATCH_ENABLED == 'true' &&
+      vars.RELEASE_DISPATCH_DESTINATION_REPOSITORY != '' &&
+      vars.RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER != '' &&
+      vars.RELEASE_DISPATCH_ALLOWED_DESTINATIONS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-dispatch
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Validate and send one release notice
+        env:
+          RELEASE_EVENT_ACTION: ${{ github.event.action }}
+          RELEASE_SOURCE_REF: ${{ github.ref }}
+          RELEASE_VERSION: ${{ github.event.release.tag_name }}
+          RELEASE_DISPATCH_ENABLED: ${{ vars.RELEASE_DISPATCH_ENABLED }}
+          RELEASE_DISPATCH_DESTINATION_REPOSITORY: ${{ vars.RELEASE_DISPATCH_DESTINATION_REPOSITORY }}
+          RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER: ${{ vars.RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER }}
+          RELEASE_DISPATCH_ALLOWED_DESTINATIONS: ${{ vars.RELEASE_DISPATCH_ALLOWED_DESTINATIONS }}
+          GTAVMM_RELEASE_DISPATCH_TOKEN: ${{ secrets.GTAVMM_RELEASE_DISPATCH_TOKEN }}
+        run: node .github/scripts/release-dispatch/send-release-dispatch.mjs

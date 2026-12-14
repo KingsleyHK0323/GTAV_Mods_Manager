@@ -1,0 +1,192 @@
+# OpenAI-Codex_Release & DevOps Manager
+# Unregistered review example. Registry settings and environment approvals are external.
+name: Publish release asset audit tools
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-audit-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.event.release.draft == false && github.event.release.prerelease == false &&
+      vars.GTAVMM_ENABLE_RELEASE_PACKAGE_PUBLISH == 'true' &&
+      (vars.GTAVMM_PUBLISH_NPM == 'true' || vars.GTAVMM_PUBLISH_GHCR == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+      commit: ${{ steps.prepare.outputs.commit }}
+    steps:
+      - name: Check out the exact release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check release identity and stage only reviewed files
+        id: prepare
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INCLUDE_NPM: ${{ vars.GTAVMM_PUBLISH_NPM }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/Source_Code
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const pkg = require('./packages/release-asset-audit/package.json');
+          assert.equal(pkg.name, '@kingsleyhk0323/gtavmm-release-assets');
+          assert.equal(pkg.version, process.env.RELEASE_TAG.slice(1));
+          assert.equal(pkg.license, 'PolyForm-Noncommercial-1.0.0');
+          assert.deepEqual(pkg.publishConfig, { registry: 'https://npm.pkg.github.com' });
+          assert.equal(pkg.scripts, undefined);
+          if (process.env.INCLUDE_NPM === 'true') assert.equal(pkg.private, false);
+          NODE
+          src=packages/release-asset-audit
+          stage="$RUNNER_TEMP/audit"
+          mkdir -p "$stage/bin" "$stage/lib"
+          for item in README.md package.json Dockerfile bin/gtavmm-release-assets.mjs lib/release-assets.mjs; do
+            test -f "$src/$item" && test ! -L "$src/$item" || exit 1
+            cp "$src/$item" "$stage/$item"
+          done
+          cp LICENSE "$stage/LICENSE"
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Prepare npm archive without lifecycle scripts
+        if: vars.GTAVMM_PUBLISH_NPM == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/audit"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP"/kingsleyhk0323-gtavmm-release-assets-*.tgz "$RUNNER_TEMP/audit.tgz"
+      - name: Prepare an unprivileged image with a pinned base
+        if: vars.GTAVMM_PUBLISH_GHCR == 'true'
+        env:
+          NODE_DIGEST: ${{ vars.GTAVMM_NODE_ALPINE_DIGEST }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$NODE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="ghcr.io/kingsleyhk0323/gtavmm-release-assets:$VERSION"
+          docker build --network=none --build-arg "NODE_IMAGE=node:24-alpine@$NODE_DIGEST" \
+            --tag "$image" "$RUNNER_TEMP/audit"
+          docker save --output "$RUNNER_TEMP/audit.tar" "$image"
+      - name: Upload npm archive
+        if: vars.GTAVMM_PUBLISH_NPM == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-npm
+          path: ${{ runner.temp }}/audit.tgz
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload container archive
+        if: vars.GTAVMM_PUBLISH_GHCR == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-ghcr
+          path: ${{ runner.temp }}/audit.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-npm:
+    needs: package
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      vars.GTAVMM_ENABLE_RELEASE_PACKAGE_PUBLISH == 'true' &&
+      vars.GTAVMM_PUBLISH_NPM == 'true'
+    environment: release-package-publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the same-run archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: audit-npm
+          path: ${{ runner.temp }}
+      - name: Configure GitHub Packages
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://npm.pkg.github.com
+          scope: '@kingsleyhk0323'
+      - name: Recheck the stable release and its tag after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          COMMIT: ${{ needs.package.outputs.commit }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          test "$COMMIT" = "$GITHUB_SHA"
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq 'select(.draft == false and .prerelease == false) | .tag_name')"
+          test "$tag" = "v$VERSION"
+          refs="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
+          resolved="$(awk 'NR == 1 {commit = $1} /\^\{\}$/ {commit = $1} END { print commit }' <<< "$refs")"
+          test "$resolved" = "$COMMIT"
+      - name: Publish the reviewed CLI to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: npm publish "$RUNNER_TEMP/audit.tgz" --ignore-scripts --registry https://npm.pkg.github.com
+
+  publish-ghcr:
+    needs: package
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      vars.GTAVMM_ENABLE_RELEASE_PACKAGE_PUBLISH == 'true' &&
+      vars.GTAVMM_PUBLISH_GHCR == 'true'
+    environment: release-package-publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the same-run archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: audit-ghcr
+          path: ${{ runner.temp }}
+      - name: Load the approved image without running it
+        run: docker load --input "$RUNNER_TEMP/audit.tar"
+      - name: Recheck the stable release and its tag after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          COMMIT: ${{ needs.package.outputs.commit }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          test "$COMMIT" = "$GITHUB_SHA"
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq 'select(.draft == false and .prerelease == false) | .tag_name')"
+          test "$tag" = "v$VERSION"
+          refs="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
+          resolved="$(awk 'NR == 1 {commit = $1} /\^\{\}$/ {commit = $1} END { print commit }' <<< "$refs")"
+          test "$resolved" = "$COMMIT"
+      - name: Push the versioned image to GHCR
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/kingsleyhk0323/gtavmm-release-assets:$VERSION"

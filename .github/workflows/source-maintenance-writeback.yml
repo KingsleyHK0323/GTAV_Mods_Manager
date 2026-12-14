@@ -1,0 +1,178 @@
+# OpenAI-Codex: Preview Rust formatting and README updates separately; opt-in opens reviewable draft PRs only.
+name: Source_Code maintenance preview and draft PR
+
+on:
+  push:
+    branches: [Source_Code]
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-maintenance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preview-rustfmt:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.preview.outputs.changed }}
+      patch-sha: ${{ steps.preview.outputs.patch_sha256 }}
+    steps:
+      - name: Check out trusted Source_Code commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install Rust formatter
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned toolchain action
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Generate and validate Rust formatting diff on a clean checkout
+        id: preview
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: |
+          cargo fmt --all
+          node .github/scripts/maintenance-preview.mjs rustfmt
+      - name: Upload Rust formatting diff
+        if: steps.preview.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rustfmt-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/rustfmt-preview.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  preview-readme:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.preview.outputs.changed }}
+      patch-sha: ${{ steps.preview.outputs.patch_sha256 }}
+    steps:
+      - name: Check out trusted Source_Code commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Read latest published release metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/read-latest-release-input.mjs
+      - name: Generate README release metadata diff on a clean checkout
+        id: preview
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: node .github/scripts/maintenance-preview.mjs readme-release
+      - name: Upload README release diff
+        if: steps.preview.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: readme-release-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/readme-release-preview.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  draft-rustfmt-pr:
+    needs: preview-rustfmt
+    if: >-
+      vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK == 'true' &&
+      needs.preview-rustfmt.outputs.changed == 'true' &&
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.ref == 'refs/heads/Source_Code' &&
+      contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out trusted Source_Code commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install Rust formatter
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned toolchain action
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Verify clean formatting context
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: node .github/scripts/maintenance-writeback.mjs preflight rustfmt
+      - name: Recreate preview on the exact base and compare patch hash
+        id: verify
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: |
+          cargo fmt --all
+          node .github/scripts/maintenance-preview.mjs rustfmt
+      - name: Create or reuse draft formatting PR
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+          GTAVMM_EXPECTED_MAINTENANCE_PATCH_SHA256: ${{ needs.preview-rustfmt.outputs.patch-sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/maintenance-writeback.mjs rustfmt
+
+  draft-readme-pr:
+    needs: preview-readme
+    if: >-
+      vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK == 'true' &&
+      needs.preview-readme.outputs.changed == 'true' &&
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.ref == 'refs/heads/Source_Code' &&
+      contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out trusted Source_Code commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Verify clean README context
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: node .github/scripts/maintenance-writeback.mjs preflight readme-release
+      - name: Read latest published release metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/read-latest-release-input.mjs
+      - name: Recreate README preview from the exact release metadata
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+        run: node .github/scripts/maintenance-preview.mjs readme-release
+      - name: Create or reuse draft README release PR
+        env:
+          ENABLE_SOURCE_MAINTENANCE_WRITEBACK: ${{ vars.GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK }}
+          GTAVMM_EXPECTED_MAINTENANCE_PATCH_SHA256: ${{ needs.preview-readme.outputs.patch-sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/maintenance-writeback.mjs readme-release

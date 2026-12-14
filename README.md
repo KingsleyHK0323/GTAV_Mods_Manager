@@ -101,7 +101,7 @@ The LML foundation parses a bounded, explicitly supported subset of `install.xml
 
 The current grammar accepts optional `Name`, `Author`, `Version`, `Link` and `Description` metadata, simple `Addons/Addon` streaming/data references, and `Replacements/Replacement` file references. Group `name` and singular `DataFile` `type` are the only resource attributes accepted. Replacements may use a local text reference or a `GamePath`/`FilePath` pair. Legal comments and CDATA are accepted. Resource groups, mixed `Resources`, `ResourceFolders`, Lua, `DlcRpf`, entry replacement and unmodeled attributes are rejected. Input is limited to UTF-8 XML 1.0, 1 MiB, depth 64, 10,000 parser events and 1,024 bytes per reference. Local references require forward slashes and safe relative components; backslashes are deliberately rejected in this phase. Virtual game identifiers are opaque declarations, not normalized conflict keys or host paths. Metadata-only or empty manifests may parse successfully; parsing is not permission to install.
 
-[Visit the GTAV Mods Manager website](https://spacesquare640.github.io/GTAV_Mods_Manager/)
+[Visit the GTAV Mods Manager website](https://kingsleyhk0323.github.io/GTAV_Mods_Manager/)
 
 Code: PolyForm Noncommercial License · Website content: CC BY-NC-SA
 
@@ -296,3 +296,29 @@ For an active App startup request, a thrown or rejected load_startup_state invoc
 The shared install entry point refuses a plan with no files after checking for the GTA5_Enhanced.exe marker and handling unsupported formats, before conflict checks, manual DLC intent, payload writes or install records. For an empty supported plan, the App direct install path checks for that marker again after classification. If the marker exists or the lookup fails, it returns that error before the empty-plan error; these branch errors do not enter its core-error logging path. This marker lookup does not validate the whole game root. Unsupported formats retain their existing handling. Concurrent changes can still affect diagnostics, and package inspection and database opening may already have performed I/O. Existing zero-file records are not changed and may still block profile switching.
 
 A nonempty plan does not prove the package is complete or unchanged after classification. Archive handling and other operations can have side effects; other App errors may still reach the existing log and cleanup path. These source changes and their tests have not been compiled or executed.
+
+### Repository automation and hosted verification
+
+<!-- OpenAI-Codex -->
+Pull-request validation runs read-only checks on Ubuntu, Windows and macOS with Node.js 22 and 24. The workflow discovers every `.test.mjs` unit test under `.github/scripts`, including nested tests, without installing dependencies. Pull-request CodeQL analysis is configured with database and result uploads disabled. Three-platform builds produce unsigned Windows `.exe`, Linux `.deb` and executable `.tar.gz`, and macOS `.dmg` artifacts with one-day retention. The macOS workflow verifies a build only; it does not sign or publish an application.
+
+The locked dependency refresh includes `zip` 9.9.0 and `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, and Tauri npm API 2.13.0, CLI 2.13.1, dialog 2.9.0 and opener 2.7.3. The lock also updates `glib` 0.22.11, `rustls` 0.23.49 and `cookie` 0.18.4.
+
+Repository ownership and review routing are defined in `.github/CODEOWNERS`; `.github/examples/` contains unregistered, disabled workflow templates, and `packages/release-asset-audit` is a check-only utility that does not publish packages.
+
+Issue intake, first-contribution comments, pull-request path labels and stale issue actions are controlled by `GTAVMM_ENABLE_COMMUNITY_AUTOMATION`; stale actions also require `GTAVMM_ENABLE_STALE_ACTIONS`. The stale workflow stops if the `stale` label does not exist. Intake uses the existing `needs-info` label when available and otherwise keeps a single reminder. Create these labels manually before enabling the corresponding label behavior; these workflows do not create labels. Path labels use the existing `rust`, `javascript`, `documentation` and `github_actions` labels. The Discussion bug bridge is separately disabled by default and requires `GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES`, an existing `bug` label and `GTAVMM_MAINTAINER_CHECK_TOKEN`; it creates one linked issue only after a current maintainer confirms with the exact command `!gtavmm create-issue bug`.
+
+The community welcome and path-label workflows use `pull_request_target` only with pinned trusted automation/configuration from `Source_Code`; they never check out or execute pull-request code. GitHub may restrict this event for public repositories, so repository event policy must be checked before enabling it ([GitHub security guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)).
+
+Dependabot automation can only request GitHub native auto-merge for a trusted same-repository patch update after current PR, CI, dependency, and branch-protection checks. It is disabled unless `GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE` and an explicit package allowlist are configured. The workflow does not directly merge or bypass branch protections; it uses only Actions read, Contents read, and Pull requests write permissions. A separate policy-read token is required for branch-protection verification; without it, the helper makes no write.
+
+Formatting and latest-release README updates generate bounded diff previews by default. `GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK` enables only a new or reused draft PR after a final base-SHA and patch-hash check; the workflow does not commit directly to `Source_Code` or merge. Release commit and merged-PR titles are supplied as a short-lived artifact from explicit, paginated GitHub API comparisons; the native release body is left unchanged.
+
+The Wiki API-reference sync is a manual workflow restricted to `Source_Code`, controlled by `GTAVMM_ENABLE_APPROVED_WIKI_SYNC`, and uses the `wiki-sync-approval` GitHub Environment. Configure required environment reviewers before setting the variable and place a least-privilege Wiki-only token in the environment secret `GTAVMM_WIKI_SYNC_TOKEN`. The job updates only `API-Reference.md` and uses a normal non-forced push; a concurrent Wiki edit causes the push to fail for review. Automatic cross-repository dispatch and Project V2 sync remain disabled until their destination or project configuration and credentials are reviewed.
+
+<!-- gtavmm-latest-release:start -->
+### Latest published release
+
+- Version: [v1.0.0-beta](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases/tag/v1.0.0-beta)
+- Published: 2026-11-15
+<!-- gtavmm-latest-release:end -->

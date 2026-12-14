@@ -1,0 +1,19 @@
+# OpenAI-Codex: Path-only labels from the existing repository label set.
+"rust":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/**/*.rs"
+"javascript":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/gtavmm-app/**/*.{js,jsx,ts,tsx}"
+"documentation":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "README.md"
+          - "Change Log.md"
+          - "docs/**/*.md"
+"github_actions":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"

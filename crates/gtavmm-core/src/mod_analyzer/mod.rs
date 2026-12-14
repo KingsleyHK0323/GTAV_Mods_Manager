@@ -502,8 +502,11 @@ fn extract_zip_with_limits(
         let entry = archive
             .by_index(index)
             .map_err(|e| unsupported_archive_limit("ZIP", format!("invalid entry: {e}")))?;
+        let entry_name = entry
+            .name()
+            .map_err(|e| unsupported_archive_limit("ZIP", format!("invalid entry name: {e}")))?;
         if entry_count == 1 {
-            single_root_asi = single_root_asi_name(entry.name(), entry.is_dir());
+            single_root_asi = single_root_asi_name(entry_name.as_ref(), entry.is_dir());
         }
         entry_sizes.push(entry.size());
     }
@@ -1522,6 +1525,51 @@ mod tests {
             !staged_file.exists(),
             "7z staging should be removed with its plan"
         );
+    }
+
+    #[test]
+    fn zip_extraction_rejects_invalid_utf8_entry_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("invalid-entry-name.zip");
+        write_test_zip(&zip_path, &[("entry.asi", b"payload")]);
+
+        let mut bytes = std::fs::read(&zip_path).unwrap();
+        let name: &[u8] = b"entry.asi";
+        let name_offsets: Vec<usize> = bytes
+            .windows(name.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == name).then_some(offset))
+            .collect();
+        assert_eq!(name_offsets.len(), 2, "local and central directory names");
+        for offset in name_offsets {
+            bytes[offset] = 0xff;
+        }
+
+        let mut local_headers = 0;
+        let mut central_headers = 0;
+        for offset in 0..bytes.len().saturating_sub(3) {
+            let signature = &bytes[offset..offset + 4];
+            let flag_offset = if signature == &b"PK\x03\x04"[..] {
+                local_headers += 1;
+                Some(offset + 6)
+            } else if signature == &b"PK\x01\x02"[..] {
+                central_headers += 1;
+                Some(offset + 8)
+            } else {
+                None
+            };
+            if let Some(flag_offset) = flag_offset {
+                let flags =
+                    u16::from_le_bytes([bytes[flag_offset], bytes[flag_offset + 1]]) | (1 << 11);
+                bytes[flag_offset..flag_offset + 2].copy_from_slice(&flags.to_le_bytes());
+            }
+        }
+        assert_eq!(local_headers, 1);
+        assert_eq!(central_headers, 1);
+        std::fs::write(&zip_path, bytes).unwrap();
+
+        let error = extract_zip_with_limits(&zip_path, 10, 16, 16).unwrap_err();
+        assert!(error.to_string().contains("invalid entry name"));
     }
 
     #[test]

@@ -1,0 +1,61 @@
+# OpenAI-Codex
+# Dormant template. Read only trusted base-branch code, never a pull request checkout.
+name: Synchronize linked issues to one approved project
+on:
+  issues:
+    types: [opened, reopened, closed]
+  pull_request_target:
+    types: [closed]
+    branches: [Source_Code]
+permissions: {}
+concurrency:
+  group: gtavmm-project-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.event.repository.default_branch == 'Source_Code' &&
+      (github.event_name == 'issues' ||
+       (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
+        github.event.pull_request.base.repo.full_name == github.repository &&
+        github.event.pull_request.base.ref == 'Source_Code')) &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' &&
+      vars.GTAVMM_ENABLE_PROJECT_SYNC == 'true' &&
+      vars.GTAVMM_PROJECT_ID != '' &&
+      vars.GTAVMM_PROJECT_STATUS_FIELD_ID != '' &&
+      vars.GTAVMM_PROJECT_STATUS_FIELD_NAME != '' &&
+      vars.GTAVMM_PROJECT_TODO_OPTION_ID != '' &&
+      vars.GTAVMM_PROJECT_TODO_OPTION_NAME != '' &&
+      vars.GTAVMM_PROJECT_DONE_OPTION_ID != '' &&
+      vars.GTAVMM_PROJECT_DONE_OPTION_NAME != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: project-sync
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Recheck issue, project field and status before each change
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_PROJECTS_TOKEN: ${{ secrets.GTAVMM_PROJECTS_TOKEN }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_PROJECT_SYNC: ${{ vars.GTAVMM_ENABLE_PROJECT_SYNC }}
+          GTAVMM_PROJECT_ID: ${{ vars.GTAVMM_PROJECT_ID }}
+          GTAVMM_PROJECT_STATUS_FIELD_ID: ${{ vars.GTAVMM_PROJECT_STATUS_FIELD_ID }}
+          GTAVMM_PROJECT_STATUS_FIELD_NAME: ${{ vars.GTAVMM_PROJECT_STATUS_FIELD_NAME }}
+          GTAVMM_PROJECT_TODO_OPTION_ID: ${{ vars.GTAVMM_PROJECT_TODO_OPTION_ID }}
+          GTAVMM_PROJECT_TODO_OPTION_NAME: ${{ vars.GTAVMM_PROJECT_TODO_OPTION_NAME }}
+          GTAVMM_PROJECT_DONE_OPTION_ID: ${{ vars.GTAVMM_PROJECT_DONE_OPTION_ID }}
+          GTAVMM_PROJECT_DONE_OPTION_NAME: ${{ vars.GTAVMM_PROJECT_DONE_OPTION_NAME }}
+        run: node .github/scripts/community-automation.mjs project

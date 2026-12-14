@@ -35,10 +35,14 @@ winreg.workspace = true
 # actually talk to Windows Credential Manager.
 keyring = { workspace = true, features = ["windows-native"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # sync-secret-service talks to the Linux D-Bus Secret Service (GNOME Keyring/KWallet),
 # matching the project's documented "Linux Secret Service" design decision.
 keyring = { workspace = true, features = ["sync-secret-service"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Use the native macOS Keychain backend without enabling the Linux D-Bus Secret Service.
+keyring = { workspace = true, features = ["apple-native"] }
 
 [dev-dependencies]
 assert_fs = "1"

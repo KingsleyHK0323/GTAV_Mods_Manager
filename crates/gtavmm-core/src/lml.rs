@@ -163,7 +163,7 @@ fn node(tag: &BytesStart<'_>) -> Result<Node, String> {
         "unsupported tag name or namespace",
     )?;
     // Enforce XML whitespace between attributes, including adjacent quoted values.
-    let bytes = tag.as_ref();
+    let bytes: &[u8] = tag.as_ref();
     let mut offset = name.len();
     while offset < bytes.len() {
         require(
@@ -259,15 +259,16 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<LmlManifest, String> {
                 attach(finished, &mut stack, &mut root)?;
             }
             Event::Text(text) => {
+                let text_bytes: &[u8] = text.as_ref();
                 require(
-                    !text.as_ref().windows(3).any(|b| b == b"]]>"),
+                    !text_bytes.windows(3).any(|b| b == b"]]>"),
                     "literal CDATA terminator",
                 )?;
                 if let Some(current) = stack.last_mut() {
-                    current.text.push_str(&decode(text.as_ref())?);
+                    current.text.push_str(&decode(text_bytes)?);
                 } else {
                     require(
-                        text.as_ref()
+                        text_bytes
                             .iter()
                             .all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')),
                         "text outside root",
@@ -333,7 +334,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<LmlManifest, String> {
                 return interpret(root.ok_or("missing EasyInstall root")?);
             }
             Event::Comment(comment) => {
-                let value = comment.as_ref();
+                let value: &[u8] = comment.as_ref();
                 require(
                     !value.windows(2).any(|b| b == b"--") && !value.ends_with(b"-"),
                     "malformed XML comment",

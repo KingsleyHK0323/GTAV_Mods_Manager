@@ -1,0 +1,36 @@
+# OpenAI-Codex: Disabled-by-default bridge requiring a current maintainer's exact confirmation.
+name: Confirmed Discussion bug to issue
+
+on:
+  discussion_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  create-bug-issue:
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      discussions: write
+      issues: write
+    steps:
+      - name: Check out trusted Source_Code automation
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Create one linked bug issue after current maintainer verification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_MAINTAINER_CHECK_TOKEN: ${{ secrets.GTAVMM_MAINTAINER_CHECK_TOKEN }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES: ${{ vars.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES }}
+        run: node .github/scripts/community-automation.mjs discussion
