@@ -1,4 +1,5 @@
 // OpenAI-Codex_QA
+// OpenAI-Codex_Responsible: Website
 // Run only after the website build in a GitHub-hosted Linux PR job. No browser attachment.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -103,13 +104,132 @@ async function checkBrowser(endpoint, mobile) {
   const command = (path, data, method) => request('/session/' + encodeURIComponent(session.sessionId) + path, data, method);
   const element = css => command('/element', { using: 'css selector', value: css });
   const inspect = (script, ...args) => command('/execute/sync', { script, args });
+  async function waitForStableFrame(frame) {
+    await inspect('arguments[0].scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });', frame);
+    const state = await command('/execute/async', { script: `
+      const frame = arguments[0];
+      const done = arguments[arguments.length - 1];
+      const deadline = performance.now() + 5000;
+      let previous = null;
+      let stableFrames = 0;
+      let last = null;
+      const round = value => Math.round(value * 100) / 100;
+      function measure() {
+        const rect = frame.getBoundingClientRect();
+        const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        const inViewport = rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+        const hit = center.x >= 0 && center.x < innerWidth && center.y >= 0 && center.y < innerHeight
+          ? document.elementFromPoint(center.x, center.y) : null;
+        return {
+          visible: getComputedStyle(frame).display !== 'none' && getComputedStyle(frame).visibility !== 'hidden' && inViewport,
+          centerReceivesClick: hit === frame,
+          rect: { x: round(rect.x), y: round(rect.y), top: round(rect.top), bottom: round(rect.bottom), width: round(rect.width), height: round(rect.height) },
+          viewport: { width: innerWidth, height: innerHeight },
+          hit: hit ? { tag: hit.tagName.toLowerCase(), classes: [...hit.classList].slice(0, 4) } : null,
+        };
+      }
+      function sameRect(a, b) {
+        if (!a || !b) return false;
+        return ['x', 'y', 'width', 'height'].every(key => Math.abs(a.rect[key] - b.rect[key]) <= 0.25) &&
+          a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height;
+      }
+      function nextFrame() {
+        last = measure();
+        stableFrames = last.visible && last.centerReceivesClick && sameRect(last, previous) ? stableFrames + 1 : 0;
+        if (stableFrames >= 1) { done({ ready: true, ...last }); return; }
+        if (performance.now() >= deadline) { done({ ready: false, ...last }); return; }
+        previous = last;
+        requestAnimationFrame(nextFrame);
+      }
+      requestAnimationFrame(nextFrame);
+    `, args: [frame] });
+    if (!state.ready) throw new Error('Desktop iframe did not settle fully inside the outer viewport: ' + JSON.stringify(state));
+    console.log('Desktop iframe viewport ready: ' + JSON.stringify({ rect: state.rect, viewport: state.viewport, hit: state.hit }));
+  }
+
+  async function waitForClickTarget(target, selector) {
+    await inspect('arguments[0].scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });', target);
+    const state = await command('/execute/async', { script: `
+        const element = arguments[0];
+        const done = arguments[arguments.length - 1];
+        const deadline = performance.now() + 5000;
+        let previous = null;
+        let stableFrames = 0;
+        let last = null;
+        const round = value => Math.round(value * 100) / 100;
+        function measure() {
+        const rect = element.getBoundingClientRect();
+        const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        const centerInViewport = center.x >= 0 && center.x < innerWidth && center.y >= 0 && center.y < innerHeight;
+        const hit = centerInViewport ? document.elementFromPoint(center.x, center.y) : null;
+        let hidden = false;
+        for (let node = element; node instanceof Element; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0.01 || node.inert || node.getAttribute('aria-hidden') === 'true') hidden = true;
+        }
+        const ancestors = [];
+        for (let node = element.parentElement; node && ancestors.length < 6; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (/(auto|scroll|hidden|clip)/.test(style.overflowY + style.overflowX)) {
+            ancestors.push({ tag: node.tagName.toLowerCase(), classes: [...node.classList].slice(0, 4), top: round(node.scrollTop), left: round(node.scrollLeft), clientHeight: node.clientHeight, scrollHeight: node.scrollHeight });
+          }
+        }
+        const activeMaxHeightTransitions = [];
+        for (const node of document.querySelectorAll('.sidebar .sub-tabs')) {
+          for (const animation of node.getAnimations()) {
+            if (animation.transitionProperty === 'max-height' && animation.playState !== 'finished' && animation.playState !== 'idle') {
+              activeMaxHeightTransitions.push({ tag: node.tagName.toLowerCase(), classes: [...node.classList].slice(0, 4), playState: animation.playState });
+            }
+          }
+        }
+        return {
+          visible: !hidden && element.getClientRects().length > 0 && rect.width > 0 && rect.height > 0,
+          enabled: !('disabled' in element) || !element.disabled,
+          centerInViewport,
+          centerReceivesClick: Boolean(hit && (hit === element || element.contains(hit))),
+          rect: { x: round(rect.x), y: round(rect.y), width: round(rect.width), height: round(rect.height) },
+          viewport: { width: innerWidth, height: innerHeight },
+          hit: hit ? { tag: hit.tagName.toLowerCase(), classes: [...hit.classList].slice(0, 4) } : null,
+          scrollAncestors: ancestors,
+          activeMaxHeightTransitions,
+        };
+        }
+        function sameGeometry(a, b) {
+          if (!a || !b) return false;
+          return ['x', 'y', 'width', 'height'].every(key => Math.abs(a.rect[key] - b.rect[key]) <= 0.25) &&
+            a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height &&
+            a.scrollAncestors.length === b.scrollAncestors.length &&
+            a.scrollAncestors.every((item, index) => item.top === b.scrollAncestors[index].top && item.left === b.scrollAncestors[index].left);
+        }
+        function nextFrame() {
+          last = measure();
+          const ready = last.visible && last.enabled && last.centerInViewport && last.centerReceivesClick && last.activeMaxHeightTransitions.length === 0;
+          stableFrames = ready && sameGeometry(last, previous) ? stableFrames + 1 : 0;
+          if (stableFrames >= 1) { done({ ready: true, ...last }); return; }
+          if (performance.now() >= deadline) { done({ ready: false, ...last }); return; }
+          previous = last;
+          requestAnimationFrame(nextFrame);
+        }
+        requestAnimationFrame(nextFrame);
+      `, args: [target] });
+    if (!state.ready) throw new Error('WebDriver click preflight timed out for ' + selector + ': ' + JSON.stringify(state));
+    console.log('WebDriver target ready: ' + JSON.stringify({ selector, rect: state.rect, viewport: state.viewport, hit: state.hit, scrollAncestors: state.scrollAncestors }));
+  }
   async function click(css) {
-    const id = (await element(css))['element-6066-11e4-a52e-4f735466cecf'];
+    const target = await element(css);
+    const id = target['element-6066-11e4-a52e-4f735466cecf'];
+    const tagName = await inspect('return arguments[0].tagName.toLowerCase()', target);
+    const preflightTarget = tagName === 'option'
+      ? await inspect('return arguments[0].closest("select")', target)
+      : target;
+    if (!preflightTarget) throw new Error('WebDriver select control is missing for ' + css);
+    await waitForClickTarget(preflightTarget, tagName === 'option' ? css + ' select control' : css);
     await command('/element/' + encodeURIComponent(id) + '/click');
   }
   async function enterSample() {
     const frame = await element('iframe.desktop-preview-frame[sandbox="allow-scripts"]');
     assert.equal(await inspect('return arguments[0].src', frame), sampleUrl);
+    await waitForStableFrame(frame);
     await command('/frame', { id: frame });
     await element('.terms-gate #terms-tab[aria-selected="true"]');
     // Refuse to interact with a native, persistent, connected, or unmarked document.
@@ -154,6 +274,12 @@ async function checkBrowser(endpoint, mobile) {
     await element('.sidebar [data-mode="fivem"] .sub-btn:disabled');
     await click('.sidebar [data-mode="fivem"] .sub-btn:last-child');
     await element('.sidebar [data-mode="fivem"] .sub-btn:last-child[data-active="true"]');
+    const converterPickers = await inspect(`
+      const pickers = [...document.querySelectorAll('.app[data-mode="fivem"] .view .path-picker')];
+      return { count: pickers.length, inputsEnabled: pickers.filter(item => item.querySelector('input') && !item.querySelector('input').disabled).length,
+        buttonsEnabled: pickers.filter(item => item.querySelector('button') && !item.querySelector('button').disabled).length };
+    `);
+    assert.deepEqual(converterPickers, { count: 2, inputsEnabled: 2, buttonsEnabled: 2 }, 'Both converter path pickers should be available in memory-only mode.');
     await click('.sidebar-foot .settings-btn:last-child');
     await click('.setting-card:has(use[href="#i-bot"])');
     await click('[role="dialog"] .radio-card:nth-child(3)');

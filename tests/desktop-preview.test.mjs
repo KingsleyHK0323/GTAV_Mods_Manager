@@ -123,6 +123,24 @@ test('workflow checks out only the pinned frontend and never deploys pull reques
   assert.doesNotMatch(workflow, /actions\/deploy-pages[^\n]*\n\s+with:/);
 });
 
+test('hosted browser clicks require a stable visible hit target and remain native WebDriver clicks', async () => {
+  const browserCheck = await source('../scripts/hosted-browser-check.mjs');
+  assert.match(browserCheck, /scrollIntoView\(\{ block: "nearest", inline: "nearest", behavior: "instant" \}\)/);
+  assert.match(browserCheck, /scrollIntoView\(\{ block: "center", inline: "nearest", behavior: "instant" \}\)/);
+  assert.match(browserCheck, /await waitForStableFrame\(frame\);\s*await command\('\/frame', \{ id: frame \}\)/);
+  assert.match(browserCheck, /rect\.top >= 0 && rect\.bottom <= innerHeight/);
+  assert.equal([...browserCheck.matchAll(/if \(!a \|\| !b\) return false;/g)].length, 2);
+  assert.match(browserCheck, /document\.elementFromPoint\(center\.x, center\.y\)/);
+  assert.match(browserCheck, /document\.querySelectorAll\('\.sidebar \.sub-tabs'\)/);
+  assert.match(browserCheck, /animation\.transitionProperty === 'max-height'/);
+  assert.match(browserCheck, /last\.activeMaxHeightTransitions\.length === 0/);
+  assert.match(browserCheck, /await waitForClickTarget\(preflightTarget, tagName === 'option' \? css \+ ' select control' : css\);\s*await command\('\/element\/' \+ encodeURIComponent\(id\) \+ '\/click'\);/);
+  assert.match(browserCheck, /tagName === 'option'[\s\S]*?closest\("select"\)/);
+  assert.match(browserCheck, /inputsEnabled: 2, buttonsEnabled: 2/);
+  assert.equal([...browserCheck.matchAll(/await command\('\/element\/' \+ encodeURIComponent\(id\) \+ '\/click'\)/g)].length, 1);
+  assert.doesNotMatch(browserCheck, /\.click\s*\(/);
+});
+
 test('mobile demo hides the breadcrumb from layout and isolates Starlight markdown styles', async () => {
   const styles = await source('../src/styles/desktop-demo.css');
   const home = await source('../src/components/RemakeHome.astro');
