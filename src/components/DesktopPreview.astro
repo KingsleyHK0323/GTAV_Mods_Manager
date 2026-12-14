@@ -1,0 +1,176 @@
+---
+// OpenAI-Codex
+// OpenAI-Codex_Responsible: Website
+
+import '../styles/site.css';
+import '../styles/website-remake.css';
+
+interface Props {
+  locale: 'zh-TW' | 'en';
+}
+
+const { locale } = Astro.props;
+const english = locale === 'en';
+const base = import.meta.env.BASE_URL;
+const site = 'https://kingsleyhk0323.github.io';
+const desktopRoute = english ? 'en/desktop/' : 'desktop/';
+const canonical = new URL(base + desktopRoute, site).href;
+const alternateZhTw = new URL(base + 'desktop/', site).href;
+const alternateEnglish = new URL(base + 'en/desktop/', site).href;
+const socialPreview = new URL(base + 'assets/social-preview.jpg', site).href;
+const previewReady = process.env.GTAVMM_DESKTOP_PREVIEW === '1';
+const appLanguage = english ? 'en' : 'zh-TW';
+const appSrc = base + 'desktop/app.html';
+const appQuery = new URLSearchParams({ lang: appLanguage, theme: 'light', firstRun: 'true' }).toString();
+const legalPrefix = base + (english ? 'en/' : '') + 'legal/?lang=' + appLanguage;
+const copy = english
+  ? {
+      title: 'Desktop 1:1 preview',
+      lead: 'This page embeds the real React desktop interface from the reviewed application source. The embedded host API is replaced by a fixed, memory-only sample fixture; it cannot access game or system files, contact services, download content, persist changes, or perform native actions.',
+      language: 'App interface language',
+      theme: 'Preview theme',
+      light: 'Light',
+      dark: 'Dark',
+      safety: 'Simulation only. The App screens may show first-run terms and setup, but buttons change only this temporary sample state. They do not record legal acceptance, write files, enable AI, or store credentials. Reload this page to reset the sample.',
+      unavailable: 'This standard Astro build does not include the desktop bundle. The hosted website build requires the pinned application checkout before it can publish this preview.',
+      source: 'Application source revision',
+      notices: 'Third-party notices for the embedded preview',
+      home: 'Back to website',
+      frameTitle: 'GTAV Mods Manager desktop interface simulation',
+      footer: 'Website legal sections',
+      copyright: '© 2026 Kingsley',
+      legal: ['Terms', 'Privacy', 'Cookies and storage', 'Disclaimer', 'Copyright and takedown', 'Community', 'Affiliate disclosure', 'Accessibility'],
+      status: 'Website legal drafts are awaiting owner review. The App terms and privacy screens inside the frame are a separate preview of the application copy.',
+    }
+  : {
+      title: '桌面版 1:1 預覽',
+      lead: '本頁嵌入經審閱版本的真實 React 桌面介面。介面使用固定、僅限記憶體的範例 API；不會存取遊戲或系統檔案、聯絡服務、下載內容、保存變更或執行原生操作。',
+      language: 'App 介面語言',
+      theme: '預覽主題',
+      light: '淺色',
+      dark: '深色',
+      safety: '僅供模擬。App 畫面可能顯示首次使用條款及設定流程，但按鈕只會變更暫存範例狀態，不會記錄法律條款接受、不會寫入檔案、不會啟用 AI，也不會保存憑證。重新載入本頁即可重設範例。',
+      unavailable: '此一般 Astro 建置未包含桌面介面 bundle。託管網站建置必須先取得固定版本的 App 來源，才會發布此預覽。',
+      source: 'App 原始碼版本',
+      notices: '嵌入預覽的第三方聲明',
+      home: '返回網站',
+      frameTitle: 'GTAV Mods Manager 桌面介面模擬',
+      footer: '網站法務章節',
+      copyright: '© 2026 Kingsley',
+      legal: ['條款', '隱私', 'Cookie 與儲存', '免責聲明', '版權與下架', '社群守則', '聯盟揭露', '無障礙'],
+      status: '網站法務草稿仍待權利人核定。框架內 App 條款與隱私畫面是另外展示的 App 文案預覽。',
+    };
+const legalKeys = ['terms', 'privacy', 'cookies', 'disclaimer', 'copyright', 'community', 'affiliate', 'accessibility'];
+const footerLinks = legalKeys.map((key, index) => ({
+  href: legalPrefix + '#legal-' + key,
+  label: copy.legal[index],
+}));
+const sourceHref = 'https://github.com/KingsleyHK0323/GTAV_Mods_Manager/tree/9d18595b638855102b63222c84c87d5698f33301/crates/gtavmm-app';
+---
+
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={copy.lead} />
+    <meta name="robots" content="index,follow" />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="zh-TW" href={alternateZhTw} />
+    <link rel="alternate" hreflang="en" href={alternateEnglish} />
+    <link rel="alternate" hreflang="x-default" href={alternateZhTw} />
+    <link rel="shortcut icon" href={base + 'assets/app-icon.jpg'} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:title" content={copy.title + ' — GTAV Mods Manager'} />
+    <meta property="og:description" content={copy.lead} />
+    <meta property="og:image" content={socialPreview} />
+    <meta name="twitter:title" content={copy.title + ' — GTAV Mods Manager'} />
+    <meta name="twitter:description" content={copy.lead} />
+    <meta name="twitter:image" content={socialPreview} />
+    <title>{copy.title} — GTAV Mods Manager</title>
+  </head>
+  <body class="desktop-preview-page" data-desktop-preview data-default-language={appLanguage}>
+    <a class="not-found-skip" href="#desktop-main">{english ? 'Skip to main content' : '跳至主要內容'}</a>
+    <header class="desktop-preview-header">
+      <a class="desktop-preview-brand" href={base + (english ? 'en/' : '')}>
+        <img src={base + 'assets/app-icon.jpg'} width="34" height="34" alt="" />
+        <span>GTAV Mods Manager</span>
+      </a>
+      <div class="desktop-preview-controls">
+        <label for="desktop-preview-language">
+          <span>{copy.language}</span>
+          <select id="desktop-preview-language" data-preview-language>
+            <option value="en" selected={appLanguage === 'en'}>English</option>
+            <option value="zh-TW" selected={appLanguage === 'zh-TW'}>繁體中文</option>
+          </select>
+        </label>
+        <label for="desktop-preview-theme">
+          <span>{copy.theme}</span>
+          <select id="desktop-preview-theme" data-preview-theme>
+            <option value="light">{copy.light}</option>
+            <option value="dark">{copy.dark}</option>
+          </select>
+        </label>
+      </div>
+    </header>
+    <main id="desktop-main" class="desktop-preview-main" tabindex="-1">
+      <h1>{copy.title}</h1>
+      <p class="desktop-preview-lead">{copy.lead}</p>
+      <p class="desktop-preview-safety" role="note">{copy.safety}</p>
+      {previewReady ? (
+        <iframe
+          class="desktop-preview-frame"
+          data-app-src={appSrc}
+          title={copy.frameTitle}
+          src={appSrc + '?' + appQuery}
+          sandbox="allow-scripts"
+          allow="clipboard-read 'none'; clipboard-write 'none'"
+          referrerpolicy="no-referrer"
+          loading="eager"
+        />
+      ) : (
+        <p class="desktop-preview-unavailable" role="status">{copy.unavailable}</p>
+      )}
+      <div class="desktop-preview-reference">
+        <a href={sourceHref} rel="noopener noreferrer">{copy.source}: 9d18595b638855102b63222c84c87d5698f33301</a>
+        {previewReady && <a href={base + 'desktop/third-party-notices.txt'}>{copy.notices}</a>}
+        <a href={base + (english ? 'en/' : '')}>{copy.home}</a>
+      </div>
+      <p class="desktop-preview-lead">{copy.status}</p>
+      <footer class="fallback-footer desktop-preview-footer">
+        <p>{copy.footer}</p>
+        <nav aria-label={copy.footer}>
+          {footerLinks.map((link) => <a href={link.href}>{link.label}</a>)}
+        </nav>
+        <span>{copy.copyright}</span>
+      </footer>
+    </main>
+    <script>
+      const root = document.querySelector('[data-desktop-preview]');
+      const frame = root?.querySelector('[data-app-src]');
+      const language = root?.querySelector('[data-preview-language]');
+      const theme = root?.querySelector('[data-preview-theme]');
+      if (frame && language instanceof HTMLSelectElement && theme instanceof HTMLSelectElement) {
+        const params = new URL(location.href).searchParams;
+        language.value = params.get('lang') === 'en' || params.get('lang') === 'zh-TW'
+          ? params.get('lang')
+          : root.getAttribute('data-default-language');
+        theme.value = params.get('theme') === 'dark' ? 'dark' : 'light';
+        const update = () => {
+          const next = new URL(location.href);
+          next.searchParams.set('lang', language.value);
+          next.searchParams.set('theme', theme.value);
+          next.searchParams.set('firstRun', 'true');
+          history.replaceState(null, '', next.href);
+          const app = new URL(frame.getAttribute('data-app-src'), location.href);
+          app.search = next.searchParams.toString();
+          frame.src = app.href;
+        };
+        language.addEventListener('change', update);
+        theme.addEventListener('change', update);
+        update();
+      }
+    </script>
+  </body>
+</html>

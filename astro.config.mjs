@@ -14,6 +14,11 @@ export default defineConfig({
 	base,
 	trailingSlash: 'always',
 	output: 'static',
+	vite: {
+		ssr: {
+			external: ['yaml', '@astrojs/internal-helpers'],
+		},
+	},
 	integrations: [
 		sitemap({
 			i18n: {
@@ -23,6 +28,7 @@ export default defineConfig({
 		}),
 		starlight({
 			title: 'GTAV Mods Manager',
+			disable404Route: true,
 			defaultLocale: 'root',
 			locales: {
 				root: { label: '繁體中文', lang: 'zh-TW' },
@@ -53,6 +59,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'demo', label: '互動 Demo', translations: { en: 'Interactive Demo' } },
 						{ slug: 'quick-start', label: '快速開始', translations: { en: 'Quick Start' } },
+						{ slug: 'release-status', label: '發布狀態', translations: { en: 'Release Status' } },
 						{ slug: 'installing-mods', label: '安裝模組', translations: { en: 'Installing Mods' } },
 						{ slug: 'language-conversion', label: '模組翻譯', translations: { en: 'Mod Translation' } },
 						{ slug: 'managing-mods', label: '管理已安裝模組', translations: { en: 'Managing Installed Mods' } },
@@ -61,11 +68,17 @@ export default defineConfig({
 						{ slug: 'safety', label: '安全機制', translations: { en: 'Safety Measures' } },
 						{ slug: 'privacy', label: '隱私與資料流向', translations: { en: 'Privacy and Data Flows' } },
 						{ slug: 'licenses', label: '授權與聲明', translations: { en: 'Licenses and Notices' } },
+						{ slug: 'legal', label: '網站法務草稿', translations: { en: 'Website Legal Drafts' } },
 						{ slug: 'faq', label: '常見問題', translations: { en: 'FAQ' } },
 					],
 				},
 			],
 			customCss: ['./src/styles/site.css'],
+			components: {
+				PageTitle: './src/components/SitePageTitle.astro',
+				SkipLink: './src/components/SiteSkipLink.astro',
+				Footer: './src/components/DocsFooter.astro',
+			},
 			head: [
 				{ tag: 'meta', attrs: { property: 'og:image', content: socialPreview } },
 				{ tag: 'meta', attrs: { name: 'twitter:image', content: socialPreview } },

@@ -14,8 +14,11 @@
   "dependencies": {
     "@astrojs/sitemap": "3.7.4",
     "@astrojs/starlight": "0.42.7",
-    "astro": "7.4.2"
+    "astro": "7.4.7"
   },
   "_codex_signature": "OpenAI-Codex",
-  "_codex_responsibility": "OpenAI-Codex_Responsible: Website"
+  "_codex_responsibility": "OpenAI-Codex_Responsible: Website",
+  "overrides": {
+    "css-what": "8.1.0"
+  }
 }

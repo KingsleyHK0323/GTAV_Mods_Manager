@@ -50,26 +50,21 @@ test('history entries have localized Traditional Chinese and English summaries',
 	);
 });
 
-test('the demo connects bilingual history controls to its responsive panel', async () => {
+test('the integrated demo renders in-memory activity and language controls', async () => {
 	const [demoSource, componentSource, styleSource] = await Promise.all([
-		readFile(new URL('../src/scripts/demo.js', import.meta.url), 'utf8'),
+		readFile(new URL('../src/scripts/remake/demo/index.mjs', import.meta.url), 'utf8'),
 		readFile(new URL('../src/components/DemoWorkspace.astro', import.meta.url), 'utf8'),
-		readFile(new URL('../src/styles/site.css', import.meta.url), 'utf8'),
+		readFile(new URL('../src/styles/desktop-demo.css', import.meta.url), 'utf8'),
 	]);
-	assert.match(componentSource, /data-demo-history-list/);
-	assert.match(componentSource, /data-demo-history-clear/);
-	assert.match(componentSource, /本次操作摘要/);
-	assert.match(componentSource, /Session activity/);
-	assert.match(demoSource, /createStatusChangeEntry/);
-	assert.match(demoSource, /createAddedEntry/);
-	assert.match(demoSource, /historyEntries\.push\(createStatusChangeEntry\(mod, previousStatus\)\)/);
-	assert.match(demoSource, /historyEntries\.push\(createAddedEntry\(mod\)\)/);
-	assert.equal((demoSource.match(/historyEntries = \[\]/g) ?? []).length, 3, 'initialization, clear, and reset empty the history');
-	assert.match(demoSource, /item\.textContent = formatHistoryEntry/);
-	assert.doesNotMatch(demoSource, /\.innerHTML\b/);
-	assert.match(demoSource, /data-demo-history-clear/);
-	assert.match(demoSource, /updateSummary\(\);\s*renderHistory\(\);/);
-	assert.match(styleSource, /\.demo-history\b/);
-	assert.match(styleSource, /\.demo-history-heading\s*\{[^}]*flex-wrap: wrap/s);
+	assert.match(componentSource, /data-integrated-demo-root/);
+	assert.match(componentSource, /data-integrated-demo-language/);
+	assert.match(componentSource, /mountDemo\(root, \{ locale \}\)/);
+	assert.match(demoSource, /function renderActivity\(/);
+	assert.match(demoSource, /data-action="activity-tab"/);
+	assert.match(demoSource, /data-field="eventFilter"/);
+	assert.match(demoSource, /filterActivityEvents\(state\.events, state\.eventFilter\)/);
+	assert.match(componentSource, /Fictional in-memory sample data only/);
+	assert.match(styleSource, /\.demo-event-filter\b/);
+	assert.doesNotMatch(demoSource, /window\.fetch\s*\(|\bfetch\s*\(/);
 });
 

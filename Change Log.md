@@ -5,6 +5,15 @@
 
 ## Unreleased
 
+- Integrate the redesigned bilingual home page, legal draft pages, and 18-language in-memory App interface preview into the existing Astro and Starlight site while retaining the product documentation routes.
+- Remove the duplicate Starlight landing hero, title, footer, and skip link from the redesigned home page; reset homepage frame offsets and constrain preview dialogs and mobile navigation to the visible preview area.
+- Refresh the virtual App policy screens from the read-only 2026-12-14 locale snapshot, including seven terms and six privacy summaries in English and Traditional Chinese; label them as review draft 2 and simulation-only.
+- Correct website privacy copy to describe the existing Starlight `localStorage` and `sessionStorage` preferences on the shared Astro site.
+- Pin Astro 7.4.7 and related website dependencies in `package-lock.json`, apply the `css-what` 8.1.0 override, and use `npm ci` in the hosted workflow. Pull requests run checks without Pages deployment.
+- Add a localized standalone 404 route while disabling Starlight's duplicate 404 route.
+- Build the bilingual desktop preview from the fixed App revision through sequential Vite and React plugin imports; keep its bundle out of the source tree and document the direct build command.
+- Run offline Node tests and an isolated loopback-only ChromeDriver smoke check only for pull requests; the browser check refuses non-GitHub-hosted Linux environments.
+- Distinguish the 18-locale homepage and lightweight `/demo/` from the bilingual React interface preview at `/desktop/` and `/en/desktop/`.
 - Align the GitHub Pages origin and repository links with the current owner, and verify complete social preview image URLs in SEO checks.
 - Refresh bilingual guidance on supported modes, safety, privacy, downloads, DLL translation, and desktop app licensing.
 - Clarify that the core rejects executable file targets during installation.

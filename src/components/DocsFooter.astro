@@ -1,0 +1,68 @@
+---
+// OpenAI-Codex
+// OpenAI-Codex_Responsible: Website
+
+import EditLink from 'virtual:starlight/components/EditLink';
+import LastUpdated from 'virtual:starlight/components/LastUpdated';
+import Pagination from 'virtual:starlight/components/Pagination';
+
+const route = Astro.locals.starlightRoute;
+const english = route.lang.toLowerCase().startsWith('en');
+const isRemakeLanding = route.entry.data.sidebar?.hidden === true;
+const base = import.meta.env.BASE_URL;
+const legalUrl = base + (english ? 'en/' : '') + 'legal/';
+const labels = english
+  ? ['Terms', 'Privacy', 'Cookies and storage', 'Disclaimer', 'Copyright and takedown', 'Community guidelines', 'Affiliate disclosure', 'Accessibility']
+  : ['條款', '隱私', 'Cookies 與儲存', '免責', '版權與下架', '社群守則', '利益關係揭露', '無障礙'];
+const keys = ['terms', 'privacy', 'cookies', 'disclaimer', 'copyright', 'community', 'affiliate', 'accessibility'];
+---
+
+{!isRemakeLanding && <footer class="sl-flex docs-footer">
+  <nav class="docs-legal-links" aria-label={english ? 'Website legal drafts' : '網站法務草稿'}>
+    {keys.map((key, index) => <a href={legalUrl + '#legal-' + key}>{labels[index]}</a>)}
+  </nav>
+  <p class="docs-legal-status">
+    {english
+      ? 'Website legal text is a draft for owner review; it is not an approved compliance statement. © 2026 Kingsley.'
+      : '網站法務內容為待權利人核定的草稿，並非已核准的合規聲明。© 2026 Kingsley。'}
+  </p>
+  <div class="meta sl-flex">
+    <EditLink />
+    <LastUpdated />
+  </div>
+  <Pagination />
+</footer>}
+
+<style>
+  @layer starlight.core {
+    .docs-footer {
+      flex-direction: column;
+      gap: 1rem;
+      padding-block-start: 1.5rem;
+    }
+    .docs-legal-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem 1rem;
+      border-block-start: 1px solid var(--sl-color-hairline);
+      padding-block-start: 1rem;
+      font-size: var(--sl-text-sm);
+    }
+    .docs-legal-status {
+      margin: 0;
+      color: var(--sl-color-gray-3);
+      font-size: var(--sl-text-xs);
+    }
+    .meta {
+      gap: 0.75rem 3rem;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-top: 1rem;
+      font-size: var(--sl-text-sm);
+      color: var(--sl-color-gray-3);
+    }
+    .meta > :global(p:only-child) {
+      margin-inline-start: auto;
+    }
+  }
+</style>

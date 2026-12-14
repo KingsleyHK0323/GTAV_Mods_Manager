@@ -1,0 +1,21 @@
+---
+// OpenAI-Codex
+// OpenAI-Codex_Responsible: Website
+
+const route = Astro.locals.starlightRoute;
+const isRemakeLanding = route.entry.data.sidebar?.hidden === true;
+---
+
+{!isRemakeLanding && <h1 id="_top">{route.entry.data.title}</h1>}
+
+<style>
+	@layer starlight.core {
+		h1 {
+			margin-top: 1rem;
+			font-size: var(--sl-text-h1);
+			line-height: var(--sl-line-height-headings);
+			font-weight: 600;
+			color: var(--sl-color-white);
+		}
+	}
+</style>
