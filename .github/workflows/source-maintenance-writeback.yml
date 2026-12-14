@@ -25,7 +25,7 @@ jobs:
       patch-sha: ${{ steps.preview.outputs.patch_sha256 }}
     steps:
       - name: Check out trusted Source_Code commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           node .github/scripts/maintenance-preview.mjs rustfmt
       - name: Upload Rust formatting diff
         if: steps.preview.outputs.changed == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rustfmt-preview-${{ github.sha }}
           path: ${{ runner.temp }}/rustfmt-preview.patch
@@ -63,7 +63,7 @@ jobs:
       patch-sha: ${{ steps.preview.outputs.patch_sha256 }}
     steps:
       - name: Check out trusted Source_Code commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -82,7 +82,7 @@ jobs:
         run: node .github/scripts/maintenance-preview.mjs readme-release
       - name: Upload README release diff
         if: steps.preview.outputs.changed == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: readme-release-preview-${{ github.sha }}
           path: ${{ runner.temp }}/readme-release-preview.patch
@@ -104,7 +104,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out trusted Source_Code commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -150,7 +150,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out trusted Source_Code commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

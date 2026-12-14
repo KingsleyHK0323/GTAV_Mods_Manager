@@ -300,9 +300,9 @@ A nonempty plan does not prove the package is complete or unchanged after classi
 ### Repository automation and hosted verification
 
 <!-- OpenAI-Codex -->
-Pull-request validation runs read-only checks on Ubuntu, Windows and macOS with Node.js 22 and 24. The workflow discovers every `.test.mjs` unit test under `.github/scripts`, including nested tests, without installing dependencies. Pull-request CodeQL analysis is configured with database and result uploads disabled. Three-platform builds produce unsigned Windows `.exe`, Linux `.deb` and executable `.tar.gz`, and macOS `.dmg` artifacts with one-day retention. The macOS workflow verifies a build only; it does not sign or publish an application.
+Pull-request validation runs read-only checks on Ubuntu, Windows and macOS with Node.js 22 and 24. The workflow discovers every `.test.mjs` unit test under `.github/scripts`, including nested tests, without installing dependencies. Pull-request CodeQL analysis is configured with database and result uploads disabled. Three-platform builds produce unsigned Windows `.exe`, Linux `.deb` and executable `.tar.gz`, and macOS `.dmg` artifacts with one-day retention. The macOS workflow verifies a build only; it does not sign or publish an application. The new and updated automation workflows pin checkout and artifact upload to Node.js 24-compatible releases by full SHA: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2.
 
-The locked dependency refresh includes `zip` 9.9.0 and `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, and Tauri npm API 2.13.0, CLI 2.13.1, dialog 2.9.0 and opener 2.7.3. The lock also updates `glib` 0.22.11, `rustls` 0.23.49 and `cookie` 0.18.4.
+The locked dependency refresh includes `zip` 9.9.0 and `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, and Tauri npm API 2.13.0, CLI 2.13.1, dialog 2.9.0 and opener 2.7.3. The lock also updates `glib` 0.22.11, `rustls` 0.23.49 and `cookie` 0.18.4. Mod-package ZIP imports reject malformed UTF-8 names when the archive declares UTF-8 and retain support for unflagged legacy CP437 names. <!-- OpenAI-Codex -->
 
 Repository ownership and review routing are defined in `.github/CODEOWNERS`; `.github/examples/` contains unregistered, disabled workflow templates, and `packages/release-asset-audit` is a check-only utility that does not publish packages.
 
