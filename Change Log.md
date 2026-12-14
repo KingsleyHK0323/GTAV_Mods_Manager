@@ -6,6 +6,7 @@
 <!-- Updated by OpenAI-Codex: corrected Tauri v2 Ubuntu dependencies for CI and Release. -->
 
 ## Unreleased
+- Add desktop Terms version 2 active acceptance, bilingual local Terms and Privacy documents, a Settings/About legal and accessibility section, and a source-level third-party notice inventory. Legal text remains a review draft; CLI consent, packaged dependency scope, and Windows accessibility acceptance remain unverified. <!-- OpenAI-Codex -->
 - Prepare stable draft release assets using normalized public installer names and verify the returned draft ID directly; live creation and upload remain unverified. <!-- OpenAI-Codex_safety_review -->
 - Reserve new install targets with exclusive creation before recording rollback and copy through the opened handle. Existing-target opt-out behavior is unchanged; later replacement, rollback identity, partial writes and reinstall recovery remain unresolved. Tests have not yet run. <!-- OpenAI-Codex_safety_review -->
 - Find a canonical versioned Windows EXE for newer updates when the legacy asset is absent, with release-page fallback when matching fails or is ambiguous. Beta and final 1.0.0 still compare equal; same-version upgrade is unverified. <!-- OpenAI-Codex_safety_review -->

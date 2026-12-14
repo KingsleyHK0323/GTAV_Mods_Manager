@@ -7,6 +7,12 @@ import { SettingsModal } from "../components/SettingsModal";
 import { ThemePanel, GamePathsPanel, BackupPanel } from "../components/SettingsPanels";
 import type { AiProviderKind, AiSettings, UpdateCheckResult } from "../types";
 import pkg from "../../package.json";
+import termsEn from "../legal/TERMS.en.md?raw";
+import termsZhTw from "../legal/TERMS.zh-TW.md?raw";
+import privacyEn from "../legal/PRIVACY.en.md?raw";
+import privacyZhTw from "../legal/PRIVACY.zh-TW.md?raw";
+
+// OpenAI-Codex
 
 const LANGUAGE_LABELS: Record<string, string> = {
   en: "English",
@@ -15,6 +21,16 @@ const LANGUAGE_LABELS: Record<string, string> = {
 
 /** Read from package.json so the shown version cannot drift from the build. */
 const APP_VERSION: string = pkg.version;
+const thirdPartyNoticeLoaders = import.meta.glob("../legal/THIRD_PARTY_NOTICES.txt", {
+  query: "?raw",
+  import: "default",
+}) as Record<string, () => Promise<string>>;
+
+function withoutSignatureComment(text: string): string {
+  return text
+    .replace(/&lt;home&gt;/g, "<home>")
+    .replace(/\n<!-- OpenAI-Codex -->\s*$/, "");
+}
 
 // OpenAI-Codex: Keep selectable providers aligned with the Rust provider adapters.
 const AI_PROVIDER_OPTIONS = [
@@ -136,6 +152,28 @@ export function SettingsPage() {
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [legalDocument, setLegalDocument] = useState<"terms" | "privacy" | "thirdParty" | null>(null);
+  const [thirdPartyText, setThirdPartyText] = useState<string | null>(null);
+  const [thirdPartyLoading, setThirdPartyLoading] = useState(false);
+
+  async function showThirdPartyNotices() {
+    setLegalDocument("thirdParty");
+    setThirdPartyText(null);
+    setThirdPartyLoading(true);
+    const loadNotice = Object.values(thirdPartyNoticeLoaders)[0];
+    if (!loadNotice) {
+      setThirdPartyText(t("settings.legal_notice_missing"));
+      setThirdPartyLoading(false);
+      return;
+    }
+    try {
+      setThirdPartyText(await loadNotice());
+    } catch {
+      setThirdPartyText(t("settings.legal_notice_load_failed"));
+    } finally {
+      setThirdPartyLoading(false);
+    }
+  }
 
   async function checkForUpdate() {
     setUpdateChecking(true);
@@ -350,6 +388,53 @@ export function SettingsPage() {
           )}
         </p>
       )}
+
+      <details className="panel settings-legal-about">
+        <summary>{t("settings.legal_about_title")}</summary>
+        <div className="settings-legal-about-body">
+          <p className="page-sub">{t("settings.legal_copyright")}</p>
+          <p className="page-sub">{t("settings.legal_version", { version: APP_VERSION })}</p>
+          <p className="page-sub">{t("settings.legal_draft_notice")}</p>
+          <p className="page-sub">{t("settings.legal_accessibility_statement")}</p>
+          <div className="settings-legal-actions" role="group" aria-label={t("settings.legal_documents")}>
+            <button className="btn-ghost" type="button" aria-pressed={legalDocument === "terms"} onClick={() => setLegalDocument("terms")}>
+              {t("settings.legal_terms_button")}
+            </button>
+            <button className="btn-ghost" type="button" aria-pressed={legalDocument === "privacy"} onClick={() => setLegalDocument("privacy")}>
+              {t("settings.legal_privacy_button")}
+            </button>
+            <button className="btn-ghost" type="button" aria-pressed={legalDocument === "thirdParty"} onClick={showThirdPartyNotices}>
+              {thirdPartyLoading ? t("settings.legal_notices_loading") : t("settings.legal_notices_button")}
+            </button>
+          </div>
+          <p className="page-sub settings-legal-contact">
+            <a href="mailto:kingsleygithub@outlook.com?subject=GTAV%20Mods%20Manager%20support">{t("settings.legal_support_email")}</a>
+            {" · "}
+            <a href="mailto:kingsleygithub@outlook.com?subject=GTAV%20Mods%20Manager%20IP%20notice">{t("settings.legal_ip_email")}</a>
+            {" · "}
+            <a href="mailto:kingsleygithub@outlook.com?subject=GTAV%20Mods%20Manager%20accessibility%20feedback">{t("settings.legal_accessibility_email")}</a>
+            {" · "}
+            <a href="https://github.com/KingsleyHK0323/GTAV_Mods_Manager/issues" target="_blank" rel="noopener noreferrer">{t("settings.legal_issue_link")}</a>
+          </p>
+          {legalDocument && (
+            <section className="settings-legal-document" aria-label={t("settings.legal_document_view")}>
+              <h3>{t(legalDocument === "terms" ? "settings.legal_terms_button" : legalDocument === "privacy" ? "settings.legal_privacy_button" : "settings.legal_notices_button")}</h3>
+              {legalDocument === "thirdParty" ? (
+                <>
+                  {thirdPartyLoading && <p role="status" aria-live="polite">{t("settings.legal_notices_loading")}</p>}
+                  {thirdPartyText !== null && <pre className="settings-legal-text" dir="auto" tabIndex={0}>{thirdPartyText}</pre>}
+                </>
+              ) : (
+                <pre className="settings-legal-text" dir="auto" tabIndex={0}>
+                  {withoutSignatureComment(legalDocument === "terms"
+                    ? (i18n.language.startsWith("zh") ? termsZhTw : termsEn)
+                    : (i18n.language.startsWith("zh") ? privacyZhTw : privacyEn))}
+                </pre>
+              )}
+            </section>
+          )}
+        </div>
+      </details>
 
       <div className="settings-grid">
         {CARDS.map((c) => (
