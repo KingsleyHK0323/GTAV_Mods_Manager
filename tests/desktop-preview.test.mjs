@@ -48,6 +48,15 @@ test('embedded script end tags cannot escape the single-file document', () => {
   assert.equal([...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].length, 2);
 });
 
+test('desktop shell reserves viewport space for the safety notice and confines overlays', () => {
+  const html = renderDesktopPreviewDocument('window.__desktopPreviewLoaded = true;');
+  assert.match(html, /<div id="preview-safety-note" role="note" aria-live="polite"><\/div>/);
+  assert.match(html, /body \{ display: grid; grid-template-rows: auto minmax\(0, 1fr\); height: 100vh; height: 100dvh; \}/);
+  assert.match(html, /#root \{ position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; \}/);
+  assert.match(html, /html body #root > \.app \{ height: 100%; min-height: 0; \}/);
+  assert.match(html, /#root \.fullscreen,[\s\S]*?#root \.toast \{ position: absolute; \}/);
+});
+
 test('desktop preview labels cover every public interface locale', () => {
   assert.deepEqual(Object.keys(DESKTOP_PREVIEW_LABELS).sort(), [...SUPPORTED_LOCALES].sort());
   assert.equal(Object.values(DESKTOP_PREVIEW_LABELS).length, 18);

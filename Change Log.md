@@ -14,6 +14,7 @@
 - Build the bilingual desktop preview from the fixed App revision through sequential Vite and React plugin imports; keep its bundle out of the source tree and document the direct build command.
 - Run offline Node tests and an isolated loopback-only ChromeDriver smoke check only for pull requests; the browser check refuses non-GitHub-hosted Linux environments.
 - Distinguish the 18-locale homepage and lightweight `/demo/` from the bilingual React interface preview at `/desktop/` and `/en/desktop/`.
+- Fit the desktop preview below its persistent safety notice and keep first-run gates and dialogs within the available iframe viewport.
 - Align the GitHub Pages origin and repository links with the current owner, and verify complete social preview image URLs in SEO checks.
 - Refresh bilingual guidance on supported modes, safety, privacy, downloads, DLL translation, and desktop app licensing.
 - Clarify that the core rejects executable file targets during installation.

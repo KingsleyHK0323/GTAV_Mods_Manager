@@ -111,9 +111,15 @@ export function renderDesktopPreviewDocument(bundle) {
   <meta http-equiv="Permissions-Policy" content="clipboard-read=(), clipboard-write=()">
   <title>GTAV Mods Manager memory-only desktop preview</title>
   <style>
-    html, body { width: 100%; min-width: 0; min-height: 100%; margin: 0; }
+    html, body { width: 100%; min-width: 0; height: 100%; min-height: 0; margin: 0; overflow: hidden; }
+    body { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
     #preview-safety-note { position: sticky; inset-block-start: 0; z-index: 2147483647; padding: 8px 12px; border-block-end: 1px solid #b8c7d6; background: #fff7ed; color: #3b2511; font: 12px/1.5 system-ui, sans-serif; }
-    #root { min-height: calc(100vh - 42px); }
+    #root { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+    html body #root > .app { height: 100%; min-height: 0; }
+    #root .fullscreen,
+    #root .drawer-backdrop,
+    #root .modal-backdrop,
+    #root .toast { position: absolute; }
   </style>
 </head>
 <body>
