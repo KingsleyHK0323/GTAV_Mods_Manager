@@ -1,4 +1,4 @@
-// OpenAI-Codex
+// OpenAI-Codex_CICD
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
@@ -115,18 +115,61 @@ test('CODEOWNERS must match the observed base revision, routes and write access'
   }
 });
 
-test('the deferred workflows stay outside the registered set with immutable action references', async () => {
+test('optional integrations remain restricted to one gated workflow each and one separate receiver', async () => {
   const registered = await readdir(new URL('../workflows/', import.meta.url));
   for (const file of registered.filter(file => /\.ya?ml$/.test(file))) {
-    assert.doesNotMatch(await read('workflows/' + file), /RELEASE_DISPATCH_ENABLED|GTAVMM_ENABLE_PROJECT_SYNC|^\s*repository_dispatch:/m);
+    const workflow = await read('workflows/' + file);
+    assert.doesNotMatch(workflow, /^\s*repository_dispatch:/m);
+    if (file !== 'release-dispatch.yml') assert.doesNotMatch(workflow, /RELEASE_DISPATCH_(?:SIGNAL_)?ENABLED/);
+    if (file !== 'community-project-sync.yml') assert.doesNotMatch(workflow, /GTAVMM_ENABLE_PROJECT_SYNC/);
+  }
+  for (const file of ['release-dispatch', 'community-project-sync']) {
+    const workflow = await read('workflows/' + file + '.yml');
+    assert.equal(workflow.replaceAll('\r\n', '\n'),
+      (await read('examples/' + file + '.yml.example')).replaceAll('\r\n', '\n'));
+    assert.match(workflow, /default: verify/);
+    assert.match(workflow, /github\.actor == 'KingsleyHK0323'/);
+    assert.match(workflow, /github\.triggering_actor == 'KingsleyHK0323'/);
+    assert.match(workflow, /github\.repository_id == '1261155644'/);
+    assert.match(workflow, /github\.repository_owner_id == '157894869'/);
+    assert.match(workflow, /github\.ref == 'refs\/heads\/Source_Code'/);
+    assert.match(workflow, /GTAVMM_CHECKOUT_SHA: \$\{\{ steps\.source\.outputs\.commit \}\}/);
+    assert.doesNotMatch(workflow, /^\s*(push|repository_dispatch|workflow_run):/m);
+    const verify = file === 'release-dispatch'
+      ? workflow.slice(workflow.indexOf('  signal:'), workflow.indexOf('  notify:'))
+      : workflow.slice(workflow.indexOf('- name: Verify ')).split('\n      - name: ')[0];
+    assert.match(verify, /inputs\.mode == 'verify'/);
+    assert.doesNotMatch(verify, /secrets\./);
   }
   for (const file of ['release-dispatch', 'repository-dispatch-receiver', 'community-project-sync']) {
     const text = await read('examples/' + file + '.yml.example');
     assert.match(text, /persist-credentials: false/);
     assert.doesNotMatch(text, /pull_request\.head|^\s*[\w-]+:\s*write\s*$|\\\$\{\{/m);
-    const actions = [...text.matchAll(/^\s*-\s+uses:\s+(\S+)/gm)].map(m => m[1]);
-    assert.equal(actions.length, 2);
+    const actions = [...text.matchAll(/^\s*(?:-\s+)?uses:\s+(\S+)/gm)].map(m => m[1]);
+    assert.equal(actions.length, file === 'release-dispatch' ? 4 : 2);
     for (const action of actions) assert.match(action, /^actions\/(checkout|setup-node)@[a-f0-9]{40}$/);
+  }
+});
+
+test('a verified public notice requires its own isolated job and release opt-in', async () => {
+  const sender = (await read('workflows/release-dispatch.yml')).replaceAll('\r\n', '\n');
+  const [header, jobs] = sender.split('\njobs:\n');
+  const [signal, direct] = jobs.split('\n  notify:\n');
+  assert.match(header, /run-name: >-\n/);
+  assert.ok(header.includes("format('GTAVMM notice {0}', github.event.release.tag_name || inputs.release_tag)"));
+  assert.match(header, /inputs\.mode == 'verify' && inputs\.release_tag == 'v1\.0\.0-beta'/);
+  assert.match(header, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true'/);
+  assert.match(signal, /^  signal:\n    name: Verify release signal\n/);
+  assert.match(signal, /- name: Verify published release and Source_Code\n/);
+  assert.match(signal, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true'/);
+  assert.match(signal, /RELEASE_DISPATCH_SIGNAL_ENABLED: \$\{\{ vars\.RELEASE_DISPATCH_SIGNAL_ENABLED \}\}/);
+  assert.doesNotMatch(signal, /secrets\.|environment:|DESTINATION|GTAVMM_RELEASE_DISPATCH_TOKEN|RELEASE_DISPATCH_ENABLED/);
+  assert.match(direct, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED != 'true'/);
+  assert.match(direct, /inputs\.mode == 'dispatch'/);
+  for (const key of ['DESTINATION_REPOSITORY', 'DESTINATION_ID', 'ALLOWED_DESTINATIONS', 'ALLOWED_DESTINATION_ID']) {
+    const setting = 'RELEASE_DISPATCH_' + key;
+    assert.ok(direct.includes(setting + ': $' + '{{ secrets.' + setting + ' }}'));
+    assert.ok(!sender.includes('vars.' + setting));
   }
 });
 
@@ -141,6 +184,17 @@ test('dispatch templates gate both sides and share the stable payload contract',
   assert.match(receiver, /vars\.RELEASE_DISPATCH_RECEIVE_ENABLED == 'true'/);
   assert.match(receiver, /String\(event\.sender\.id\) !== env\.RELEASE_DISPATCH_SENDER_ID/);
   assert.match(receiver, /createDispatchRequest\(event\.client_payload\)/);
+  assert.match(receiver, /github\.repository_id == vars\.RELEASE_DISPATCH_RECEIVER_ID/);
+  assert.match(receiver, /github\.repository_id == vars\.RELEASE_DISPATCH_ALLOWED_RECEIVER_ID/);
+  assert.match(receiver, /String\(event\.repository\.id\) !== env\.RELEASE_DISPATCH_RECEIVER_ID/);
+  assert.match(receiver, /env\.GITHUB_REPOSITORY_ID !== env\.RELEASE_DISPATCH_ALLOWED_RECEIVER_ID/);
+  assert.match(receiver, /github\.repository == vars\.RELEASE_DISPATCH_RECEIVER_REPOSITORY/);
+  assert.match(receiver, /github\.repository == vars\.RELEASE_DISPATCH_ALLOWED_RECEIVERS/);
+  assert.doesNotMatch(receiver, /github\.repository(?:_id)? == ['"]/);
+  assert.match(receiver, /event\.sender\?\.id !== 157894869/);
+  assert.match(receiver, /ref: ca2decb4f3e4cb1235d4d3ad92d9b4868272a719/);
+  assert.match(receiver, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(receiver, /github\.event\.repository\.private == true/);
   assert.doesNotMatch(receiver, /secrets\.|GITHUB_TOKEN|fetch\(/);
   assert.throws(() => validateDestinationTrust({ sourceRepository: repository }), /not configured/);
   const payload = createReleasePayload({ version: 'v1.0.0', sourceRef: 'refs/tags/v1.0.0' });
@@ -153,7 +207,7 @@ test('project template pins the trusted branch and requires every board field an
   assert.match(text, /github\.event\.pull_request\.merged == true/);
   assert.match(text, /ref: refs\/heads\/Source_Code/);
   assert.match(text, /environment: project-sync/);
-  assert.match(text, /node \.github\/scripts\/community-automation\.mjs project/);
+  assert.match(text, /node \.github\/scripts\/project-sync\.mjs/);
   for (const key of ['ID', 'STATUS_FIELD_ID', 'STATUS_FIELD_NAME', 'TODO_OPTION_ID', 'TODO_OPTION_NAME',
     'DONE_OPTION_ID', 'DONE_OPTION_NAME']) {
     const variable = 'GTAVMM_PROJECT_' + key;

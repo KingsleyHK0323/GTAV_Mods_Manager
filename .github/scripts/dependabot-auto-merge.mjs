@@ -6,8 +6,24 @@ const OWNER_REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const PACKAGE_NAME = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
 const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
+const TRUSTED_REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
 const REQUIRED_CI_CONTEXT = 'build-and-test (windows-latest)';
 const REQUIRED_CI_APP_ID = 15368;
+const DEPENDABOT_USER_ID = 49699333;
+const REQUIRED_CHECKS = [
+  REQUIRED_CI_CONTEXT,
+  'Windows unsigned nsis', 'Linux unsigned deb', 'macOS unsigned dmg',
+  'Analyze javascript-typescript', 'Analyze rust',
+  ...['ubuntu-latest', 'windows-latest', 'macos-latest'].flatMap(os =>
+    [22, 24].map(node => `Helpers on ${os} with Node.js ${node}`)),
+  'Core API documentation preview',
+];
+const TRUSTED_WORKFLOWS = new Map([
+  ['CI', '.github/workflows/ci.yml'],
+  ['Cross-platform build verification', '.github/workflows/build-verification.yml'],
+  ['CodeQL pull request analysis', '.github/workflows/codeql-pr.yml'],
+  ['Repository automation validation', '.github/workflows/repo-automation-validation.yml'],
+]);
 const PACKAGE_JSON_PATH = 'crates/gtavmm-app/package.json';
 const PACKAGE_LOCK_PATH = 'crates/gtavmm-app/package-lock.json';
 
@@ -175,38 +191,63 @@ export function inspectNpmPatch({
   return change;
 }
 
-export function branchProtectionAllowsAutoMerge(protection) {
-  const checks = protection?.required_status_checks;
+export function branchProtectionAllowsAutoMerge(branch) {
+  const checks = branch?.protection?.required_status_checks;
   const matchingChecks = Array.isArray(checks?.checks)
     ? checks.checks.filter(check => check?.context === REQUIRED_CI_CONTEXT)
     : [];
-  const requiredCi = matchingChecks.length === 1 && matchingChecks[0].app_id === REQUIRED_CI_APP_ID;
-  return checks?.strict === true && requiredCi &&
-    protection.enforce_admins?.enabled === true &&
-    protection.allow_force_pushes?.enabled === false &&
-    protection.allow_deletions?.enabled === false;
+  const requiredCi = checks?.checks?.length === 1 && matchingChecks.length === 1 &&
+    matchingChecks[0].app_id === REQUIRED_CI_APP_ID && Array.isArray(checks.contexts) &&
+    checks.contexts.length === 1 && checks.contexts[0] === REQUIRED_CI_CONTEXT;
+  return branch?.protected === true && branch.protection?.enabled === true &&
+    checks?.enforcement_level === 'everyone' && requiredCi && SHA.test(branch.commit?.sha ?? '');
+}
+
+function allRequiredChecksSucceeded(checks, headSha) {
+  if (!Array.isArray(checks) || REQUIRED_CHECKS.length !== 13) return false;
+  return REQUIRED_CHECKS.every(name => {
+    const matches = checks.filter(check => check?.name === name);
+    return matches.length === 1 && matches[0].app?.id === REQUIRED_CI_APP_ID &&
+      matches[0].app?.slug === 'github-actions' && matches[0].head_sha === headSha &&
+      matches[0].status === 'completed' && matches[0].conclusion === 'success';
+  });
+}
+
+async function currentBaseAndChecks(client, pullRequest) {
+  const [comparison, checks] = await Promise.all([
+    client.compareCommits(pullRequest.base.sha, pullRequest.head.sha),
+    client.listHeadChecks(pullRequest.head.sha),
+  ]);
+  if (comparison?.merge_base_commit?.sha !== pullRequest.base.sha || comparison?.behind_by !== 0 ||
+      comparison?.status !== 'ahead' || !allRequiredChecksSucceeded(checks, pullRequest.head.sha)) return false;
+  const branch = await client.getBranch('Source_Code');
+  return branchProtectionAllowsAutoMerge(branch) && branch.name === 'Source_Code' &&
+    branch.commit.sha === pullRequest.base.sha;
 }
 
 function eligibleDependabotPullRequest(pullRequest, repository, expectedHeadSha) {
   return Boolean(pullRequest && pullRequest.state === 'open' && pullRequest.draft === false &&
-    pullRequest.user?.login === 'dependabot[bot]' && pullRequest.user?.type === 'Bot' &&
+    positiveInteger(pullRequest.number) && pullRequest.user?.login === 'dependabot[bot]' &&
+    pullRequest.user?.type === 'Bot' && pullRequest.user.id === DEPENDABOT_USER_ID &&
     pullRequest.base?.repo?.full_name === repository && pullRequest.base?.ref === 'Source_Code' &&
-    pullRequest.head?.repo?.full_name === repository && SHA.test(pullRequest.head?.sha ?? '') &&
+    pullRequest.head?.repo?.full_name === repository && /^dependabot\/npm_and_yarn\/.+/.test(pullRequest.head?.ref ?? '') &&
+    SHA.test(pullRequest.head?.sha ?? '') &&
     pullRequest.head.sha === expectedHeadSha && SHA.test(pullRequest.base?.sha ?? '') &&
     typeof pullRequest.node_id === 'string' && pullRequest.node_id.length > 0);
 }
 
-function trustedWorkflowRun(run, workflow, repository, eventRun) {
+function trustedWorkflowRun(run, workflow, repository) {
   const linkedPullRequest = run?.pull_requests?.[0];
   return Boolean(run && workflow &&
-    run.name === 'CI' && run.workflow_id === eventRun.workflow_id &&
+    TRUSTED_WORKFLOWS.has(run.name) && TRUSTED_WORKFLOWS.get(run.name) === workflow.path && workflow.name === run.name &&
+    run.workflow_id === workflow.id &&
     run.event === 'pull_request' && run.status === 'completed' && run.conclusion === 'success' &&
     run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
     SHA.test(run.head_sha ?? '') && Array.isArray(run.pull_requests) && run.pull_requests.length === 1 &&
     positiveInteger(linkedPullRequest?.number) &&
     linkedPullRequest.head?.sha === run.head_sha && SHA.test(linkedPullRequest.base?.sha ?? '') &&
     linkedPullRequest.base?.ref === 'Source_Code' &&
-    workflow.id === run.workflow_id && workflow.name === 'CI' && workflow.path === CI_WORKFLOW_PATH);
+    workflow.state === 'active');
 }
 
 function successfulLatestCi(run, repository, pullRequestNumber, headSha, baseSha, baseRef, workflowId) {
@@ -219,6 +260,15 @@ function successfulLatestCi(run, repository, pullRequestNumber, headSha, baseSha
     linkedPullRequest.base?.sha === baseSha && linkedPullRequest.base?.ref === baseRef);
 }
 
+async function requiredCiJobSucceeded(client, run, headSha) {
+  if (!positiveInteger(run?.id) || !positiveInteger(run.run_attempt)) return false;
+  const jobs = await client.listCiJobs(run.id, run.run_attempt);
+  if (!Array.isArray(jobs)) return false;
+  const matching = jobs.filter(job => job?.name === REQUIRED_CI_CONTEXT);
+  return matching.length === 1 && matching[0].run_id === run.id && matching[0].run_attempt === run.run_attempt &&
+    matching[0].head_sha === headSha && matching[0].status === 'completed' && matching[0].conclusion === 'success';
+}
+
 function exactChangedFiles(files) {
   if (!Array.isArray(files) || files.length !== 2) return false;
   const entries = new Map(files.map(file => [file.filename, file]));
@@ -228,10 +278,10 @@ function exactChangedFiles(files) {
   });
 }
 
-function exactDependabotCommit(commits, headSha) {
+function exactDependabotCommit(commits, headSha, authorId) {
   if (!Array.isArray(commits) || commits.length !== 1) return false;
   const [item] = commits;
-  return item.sha === headSha && item.author?.login === 'dependabot[bot]' &&
+  return item.sha === headSha && item.author?.login === 'dependabot[bot]' && item.author?.type === 'Bot' && item.author?.id === authorId &&
     item.commit?.verification?.verified === true && item.commit?.verification?.reason === 'valid';
 }
 
@@ -262,19 +312,17 @@ export async function runDependabotAutoMerge(client, {
   repository,
   event,
   allowlist,
-  policyReadAvailable,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   if (!validRepository(repository) || !Array.isArray(allowlist) || allowlist.length === 0 ||
       allowlist.some(name => !PACKAGE_NAME.test(name)) || new Set(allowlist).size !== allowlist.length) {
     return { status: 'blocked-invalid-or-empty-allowlist', writes: 0 };
   }
-  if (policyReadAvailable !== true) return { status: 'blocked-missing-policy-read-access', writes: 0 };
   const eventRunId = event?.workflow_run?.id;
   if (!positiveInteger(eventRunId)) return { status: 'ignored-event', writes: 0 };
 
   const eventRun = await client.getWorkflowRun(eventRunId);
-  if (eventRun?.event !== 'pull_request' || eventRun.status !== 'completed' || eventRun.conclusion !== 'success' ||
+  if (eventRun?.id !== eventRunId || eventRun.event !== 'pull_request' || eventRun.status !== 'completed' || eventRun.conclusion !== 'success' ||
       eventRun.repository?.full_name !== repository || eventRun.head_repository?.full_name !== repository ||
       !SHA.test(eventRun.head_sha ?? '') || !positiveInteger(eventRun.workflow_id) ||
       !Array.isArray(eventRun.pull_requests) || eventRun.pull_requests.length !== 1 ||
@@ -282,15 +330,18 @@ export async function runDependabotAutoMerge(client, {
       eventRun.pull_requests[0]?.head?.sha !== eventRun.head_sha ||
       !SHA.test(eventRun.pull_requests[0]?.base?.sha ?? '') ||
       eventRun.pull_requests[0]?.base?.ref !== 'Source_Code') return { status: 'blocked-untrusted-ci-event', writes: 0 };
-  const workflow = await client.getWorkflow(eventRun.workflow_id);
-  if (!trustedWorkflowRun(eventRun, workflow, repository, eventRun)) {
+  const eventWorkflow = await client.getWorkflow(eventRun.workflow_id);
+  if (!trustedWorkflowRun(eventRun, eventWorkflow, repository)) {
+    return { status: 'blocked-untrusted-ci-workflow', writes: 0 };
+  }
+  const workflow = eventWorkflow.path === CI_WORKFLOW_PATH ? eventWorkflow : await client.getWorkflow('ci.yml');
+  if (!positiveInteger(workflow?.id) || workflow.name !== 'CI' || workflow.path !== CI_WORKFLOW_PATH || workflow.state !== 'active') {
     return { status: 'blocked-untrusted-ci-workflow', writes: 0 };
   }
 
   const pullRequestNumber = eventRun.pull_requests[0].number;
   const repo = await client.getRepository();
-  if (repo?.full_name !== repository) return { status: 'blocked-repository-mismatch', writes: 0 };
-  if (repo.allow_auto_merge !== true) return { status: 'blocked-repository-auto-merge-disabled', writes: 0 };
+  if (repo?.full_name !== repository || repo.default_branch !== 'Source_Code') return { status: 'blocked-repository-mismatch', writes: 0 };
 
   const pullRequest = await client.getPullRequest(pullRequestNumber);
   if (!eligibleDependabotPullRequest(pullRequest, repository, eventRun.head_sha)) {
@@ -305,61 +356,68 @@ export async function runDependabotAutoMerge(client, {
   }
   if (pullRequest.auto_merge) return { status: 'already-enabled', writes: 0 };
 
-  const protection = await client.getBranchProtection('Source_Code');
-  if (!branchProtectionAllowsAutoMerge(protection)) return { status: 'blocked-branch-protection', writes: 0 };
+  if (!(await currentBaseAndChecks(client, pullRequest))) return { status: 'blocked-base-protection-or-checks', writes: 0 };
+  const rules = await client.getBranchRules('Source_Code');
+  if (!Array.isArray(rules) || rules.length !== 0) return { status: 'blocked-unverified-branch-rules', writes: 0 };
   const commits = await client.listPullRequestCommits(pullRequest.number);
-  if (!exactDependabotCommit(commits, pullRequest.head.sha)) return { status: 'blocked-untrusted-commit', writes: 0 };
+  if (!exactDependabotCommit(commits, pullRequest.head.sha, pullRequest.user.id)) return { status: 'blocked-untrusted-commit', writes: 0 };
   if (!(await verifyDependencyFiles(client, repository, pullRequest, allowlist))) {
     return { status: 'blocked-unsafe-or-unsupported-diff', writes: 0 };
   }
   const firstLatestCi = await client.getLatestCiRun(workflow.id, pullRequest.head.sha, pullRequest.number);
   if (!successfulLatestCi(firstLatestCi, repository, pullRequest.number, pullRequest.head.sha,
-    pullRequest.base.sha, pullRequest.base.ref, workflow.id)) {
+    pullRequest.base.sha, pullRequest.base.ref, workflow.id) ||
+      !(await requiredCiJobSucceeded(client, firstLatestCi, pullRequest.head.sha))) {
     return { status: 'blocked-latest-ci-not-successful', writes: 0 };
   }
 
-  const [finalPullRequest, finalRepo, finalProtection, finalLatestCi] = await Promise.all([
+  const [finalPullRequest, finalRepo, finalLatestCi, finalWorkflow, finalRules] = await Promise.all([
     client.getPullRequest(pullRequest.number),
     client.getRepository(),
-    client.getBranchProtection('Source_Code'),
     client.getLatestCiRun(workflow.id, pullRequest.head.sha, pullRequest.number),
+    client.getWorkflow(workflow.id),
+    client.getBranchRules('Source_Code'),
   ]);
   if (!eligibleDependabotPullRequest(finalPullRequest, repository, pullRequest.head.sha) ||
-      finalPullRequest.base.sha !== pullRequest.base.sha || finalPullRequest.node_id !== pullRequest.node_id) {
+      finalPullRequest.number !== pullRequest.number || finalPullRequest.user.id !== pullRequest.user.id ||
+      finalPullRequest.head.ref !== pullRequest.head.ref || finalPullRequest.base.sha !== pullRequest.base.sha ||
+      finalPullRequest.node_id !== pullRequest.node_id) {
     return { status: 'blocked-final-pull-request-recheck', writes: 0 };
   }
   if (finalPullRequest.auto_merge) return { status: 'already-enabled', writes: 0 };
-  if (finalRepo?.full_name !== repository || finalRepo.allow_auto_merge !== true ||
-      !branchProtectionAllowsAutoMerge(finalProtection)) {
+  if (finalRepo?.full_name !== repository || finalRepo.default_branch !== 'Source_Code' ||
+      finalWorkflow?.id !== workflow.id || finalWorkflow.path !== CI_WORKFLOW_PATH || finalWorkflow.name !== 'CI' ||
+      finalWorkflow.state !== 'active' ||
+      !Array.isArray(finalRules) || finalRules.length !== 0) {
     return { status: 'blocked-final-policy-recheck', writes: 0 };
   }
   if (!successfulLatestCi(finalLatestCi, repository, pullRequest.number, pullRequest.head.sha,
-    finalPullRequest.base.sha, finalPullRequest.base.ref, workflow.id)) {
+    finalPullRequest.base.sha, finalPullRequest.base.ref, workflow.id) ||
+      !(await requiredCiJobSucceeded(client, finalLatestCi, pullRequest.head.sha))) {
     return { status: 'blocked-final-ci-recheck', writes: 0 };
   }
 
-  const enabledResult = await client.enableAutoMerge({
-    pullRequestId: finalPullRequest.node_id,
-    expectedHeadOid: pullRequest.head.sha,
-    mergeMethod: 'SQUASH',
-  });
-  if (enabledResult !== true) throw new Error('GitHub did not confirm the native auto-merge request.');
-  return { status: 'native-auto-merge-requested', writes: 1, pullRequestNumber, expectedHeadOid: pullRequest.head.sha };
+  if (finalPullRequest.mergeable !== true || finalPullRequest.mergeable_state !== 'clean') {
+    return { status: 'blocked-mergeability-unknown-or-unsafe', writes: 0 };
+  }
+  if (!(await currentBaseAndChecks(client, finalPullRequest))) return { status: 'blocked-final-base-protection-or-checks', writes: 0 };
+  const merged = await client.mergePullRequest(pullRequestNumber, { sha: pullRequest.head.sha, merge_method: 'squash' });
+  if (merged !== true) throw new Error('GitHub did not confirm the protected merge.');
+  return { status: 'protected-merge-completed', writes: 1, pullRequestNumber, expectedHeadOid: pullRequest.head.sha };
 }
 
 export class GitHubApiClient {
-  constructor({ repository, token, policyToken, apiUrl = 'https://api.github.com', fetchImpl = globalThis.fetch }) {
+  constructor({ repository, token, apiUrl = 'https://api.github.com', fetchImpl = globalThis.fetch }) {
     if (!validRepository(repository)) throw new Error('Invalid repository name.');
     if (typeof token !== 'string' || !token || typeof fetchImpl !== 'function') throw new Error('GitHub token or request client is unavailable.');
     this.repository = repository;
     this.token = token;
-    this.policyToken = policyToken;
     this.fetchImpl = fetchImpl;
     this.apiUrl = new URL(apiUrl);
     if (this.apiUrl.protocol !== 'https:') throw new Error('GitHub API URL must use HTTPS.');
   }
 
-  async request(path, { method = 'GET', body, token = this.token, allowNotFound = false } = {}) {
+  async request(path, { method = 'GET', body, token = this.token, allowNotFound = false, allowForbidden = false } = {}) {
     if (typeof token !== 'string' || !token) throw new Error('Required read or write token is unavailable.');
     const url = new URL(path, this.apiUrl.href.endsWith('/') ? this.apiUrl : `${this.apiUrl.href}/`);
     const repositoryPath = `/repos/${this.repository}`;
@@ -380,6 +438,7 @@ export class GitHubApiClient {
       signal: AbortSignal.timeout(20000),
     });
     if (allowNotFound && response.status === 404) return null;
+    if (allowForbidden && response.status === 403) return null;
     if (response.status === 204) return null;
     let data;
     try { data = await response.json(); } catch { throw new Error(`GitHub API ${method} request returned invalid JSON (${response.status}).`); }
@@ -414,12 +473,48 @@ export class GitHubApiClient {
   getPullRequest(number) { return this.request(this.path(`pulls/${number}`)); }
   listPullRequestCommits(number) { return this.listRest(this.path(`pulls/${number}/commits`)); }
   listPullRequestFiles(number) { return this.listRest(this.path(`pulls/${number}/files`)); }
+  async listCiJobs(runId, attempt) {
+    if (!positiveInteger(runId) || !positiveInteger(attempt)) return null;
+    const jobs = [];
+    let total;
+    for (let page = 1; page <= 30; page++) {
+      const data = await this.request(this.path(`actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`));
+      if (!Number.isSafeInteger(data.total_count) || data.total_count < 1 || data.total_count > 3000 ||
+          !Array.isArray(data.jobs) || (total !== undefined && total !== data.total_count)) return null;
+      total = data.total_count;
+      jobs.push(...data.jobs);
+      if (jobs.length === total) return new Set(jobs.map(job => job.id)).size === total ? jobs : null;
+      if (data.jobs.length < 100 || jobs.length > total) return null;
+    }
+    return null;
+  }
 
-  async getBranchProtection(branch) {
-    if (!this.policyToken) return null;
-    return this.request(this.path(`branches/${encodeURIComponent(branch)}/protection`), {
-      token: this.policyToken,
-      allowNotFound: true,
+  getBranch(branch) { return this.request(this.path(`branches/${encodeURIComponent(branch)}`)); }
+
+  compareCommits(base, head) {
+    if (!SHA.test(base ?? '') || !SHA.test(head ?? '')) throw new Error('Invalid comparison SHA.');
+    return this.request(this.path(`compare/${base}...${head}`));
+  }
+
+  async listHeadChecks(head) {
+    if (!SHA.test(head ?? '')) throw new Error('Invalid check SHA.');
+    const checks = [];
+    let total;
+    for (let page = 1; page <= 30; page++) {
+      const data = await this.request(this.path(`commits/${head}/check-runs?filter=latest&per_page=100&page=${page}`));
+      if (!Number.isSafeInteger(data.total_count) || data.total_count < 1 || data.total_count > 3000 ||
+          !Array.isArray(data.check_runs) || (total !== undefined && total !== data.total_count)) return null;
+      total = data.total_count;
+      checks.push(...data.check_runs);
+      if (checks.length === total) return new Set(checks.map(check => check.id)).size === total ? checks : null;
+      if (data.check_runs.length < 100 || checks.length > total) return null;
+    }
+    return null;
+  }
+
+  getBranchRules(branch) {
+    return this.request(this.path(`rules/branches/${encodeURIComponent(branch)}`), {
+      allowNotFound: true, allowForbidden: true,
     });
   }
 
@@ -455,29 +550,21 @@ export class GitHubApiClient {
       if (response.workflow_runs.length < 100) break;
       if (page === 30) throw new Error('GitHub CI pagination limit reached; no merge request was attempted.');
     }
-    return runs
-      .filter(run => Array.isArray(run.pull_requests) && run.pull_requests.length === 1 &&
-        run.pull_requests[0]?.number === pullRequestNumber)
-      .sort((left, right) => (right.run_number ?? 0) - (left.run_number ?? 0) ||
-        (right.run_attempt ?? 1) - (left.run_attempt ?? 1))[0] ?? null;
+    // A newer run with missing PR metadata must block an older successful run.
+    if (runs.some(run => !positiveInteger(run.run_number) || !positiveInteger(run.run_attempt) ||
+        typeof run.updated_at !== 'string' || !Number.isFinite(Date.parse(run.updated_at)))) return null;
+    runs.sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
+    if (runs.length > 1 && Date.parse(runs[0].updated_at) === Date.parse(runs[1].updated_at)) return null;
+    const latest = runs[0];
+    return latest?.pull_requests?.length === 1 && latest.pull_requests[0]?.number === pullRequestNumber ? latest : null;
   }
 
-  async enableAutoMerge({ pullRequestId, expectedHeadOid, mergeMethod }) {
-    const query = `mutation EnableDependabotAutoMerge($input: EnablePullRequestAutoMergeInput!) {
-      enablePullRequestAutoMerge(input: $input) {
-        pullRequest { id number autoMergeRequest { mergeMethod } }
-      }
-    }`;
-    const data = await this.graphql(query, {
-      input: {
-        pullRequestId,
-        expectedHeadOid,
-        mergeMethod,
-      },
+  async mergePullRequest(number, { sha, merge_method }) {
+    if (!positiveInteger(number) || !SHA.test(sha ?? '') || merge_method !== 'squash') throw new Error('Invalid merge request.');
+    const result = await this.request(this.path(`pulls/${number}/merge`), {
+      method: 'PUT', body: { sha, merge_method },
     });
-    const pullRequest = data.enablePullRequestAutoMerge?.pullRequest;
-    return pullRequest?.id === pullRequestId &&
-      pullRequest?.autoMergeRequest?.mergeMethod === mergeMethod;
+    return result?.merged === true && SHA.test(result.sha ?? '');
   }
 }
 
@@ -492,6 +579,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (env.GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE !== 'true') {
     return { status: 'disabled', writes: 0 };
   }
+  if (env.GITHUB_REPOSITORY !== TRUSTED_REPOSITORY || env.GITHUB_EVENT_NAME !== 'workflow_run' ||
+      env.GITHUB_REF !== 'refs/heads/Source_Code') return { status: 'blocked-untrusted-execution-context', writes: 0 };
   const allowlist = parsePackageAllowlist(env.GTAVMM_DEPENDABOT_NPM_PATCH_ALLOWLIST);
   if (!allowlist?.length) return { status: 'blocked-empty-or-invalid-allowlist', writes: 0 };
   const repository = env.GITHUB_REPOSITORY;
@@ -499,7 +588,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const client = new GitHubApiClient({
     repository,
     token: env.GITHUB_TOKEN,
-    policyToken: env.GTAVMM_REPOSITORY_POLICY_READ_TOKEN,
     apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
   });
   const result = await runDependabotAutoMerge(client, {
@@ -507,7 +595,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     repository,
     event: await readEvent(),
     allowlist,
-    policyReadAvailable: Boolean(env.GTAVMM_REPOSITORY_POLICY_READ_TOKEN),
   });
   console.log(`Dependabot auto-merge policy: ${result.status}; writes=${result.writes}.`);
   return result;

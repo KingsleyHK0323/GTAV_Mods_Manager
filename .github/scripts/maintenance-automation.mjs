@@ -183,20 +183,20 @@ function validatePullRequest(pr, plan) {
   }
   let url;
   try { url = new URL(pr.html_url); } catch { throw new Error('GitHub returned an invalid pull request URL.'); }
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || url.hash ||
+  if (url.origin !== 'https://github.com' || url.username || url.password || url.hash || url.search ||
       !/^\/KingsleyHK0323\/GTAV_Mods_Manager\/pull\/[1-9]\d*$/.test(url.pathname)) {
     throw new Error('GitHub returned an unexpected pull request URL.');
   }
   return pr;
 }
 
-export async function createOrReuseDraftMaintenancePr(plan, api) {
+export async function createOrReuseDraftMaintenancePr(plan, api, { createDraft = false } = {}) {
   if (!plan || !plan.writebackAllowed || !plan.changed) {
     return { status: plan?.changed ? 'preview-only' : 'no-changes', pullRequest: null };
   }
   if (!api || typeof api.listPullRequests !== 'function' || typeof api.getBranch !== 'function' ||
       typeof api.getCommit !== 'function' || typeof api.getTree !== 'function' ||
-      typeof api.createBranchCommit !== 'function' || typeof api.createDraftPullRequest !== 'function') {
+      typeof api.createBranchCommit !== 'function' || (createDraft && typeof api.createDraftPullRequest !== 'function')) {
     throw new Error('Maintenance pull-request API is incomplete.');
   }
 
@@ -245,6 +245,17 @@ export async function createOrReuseDraftMaintenancePr(plan, api) {
   const existing = await findExisting();
   if (existing) return reuseExisting(existing);
 
+  // One outstanding review per kind, even when the default branch advances.
+  if (typeof api.listOpenMaintenance !== 'function') throw new Error('Missing maintenance review check.');
+  const pending = await api.listOpenMaintenance(plan.baseBranch);
+  if (!Array.isArray(pending) || pending.length >= 100) throw new Error('Open review list is incomplete.');
+  if (pending.some(pr => pr?.state === 'open' && pr.base?.ref === plan.baseBranch &&
+      pr.head?.repo?.full_name === plan.repository && pr.user?.id === 41898282 &&
+      pr.user?.login === 'github-actions[bot]' &&
+      new RegExp('^codex/' + plan.kind + '-[a-f0-9]{12}-[a-f0-9]{12}$').test(pr.head.ref))) {
+    return { status: 'pending-review', pullRequest: null };
+  }
+
   let branch = await api.getBranch(plan.branch);
   if (!branch) {
     await assertBaseCurrent();
@@ -272,6 +283,10 @@ export async function createOrReuseDraftMaintenancePr(plan, api) {
   await verifyExistingBranch(plan, finalBranch.sha, api);
   await assertBaseCurrent();
 
+  // Hosted maintenance has read-only PR access. Never request broader repository-wide approval rights.
+  if (createDraft !== true) {
+    return { status: 'branch-ready', branch: plan.branch, sha: finalBranch.sha, pullRequest: null };
+  }
   const files = plan.files.map((file) => '- `' + file.path + '`').join('\n');
   const pullRequest = await api.createDraftPullRequest({
     head: plan.branch,
@@ -286,7 +301,12 @@ export async function createOrReuseDraftMaintenancePr(plan, api) {
       'Review the complete diff before merging. This draft is never merged automatically.',
     ].join('\n'),
   });
-  return { status: 'created', pullRequest: validatePullRequest(pullRequest, plan) };
+  const created = validatePullRequest(pullRequest, plan);
+  if (created.head.sha !== finalBranch.sha) {
+    throw new Error('Created maintenance pull request has an unexpected head.');
+  }
+  const checked = await reuseExisting(created);
+  return { ...checked, status: 'created' };
 }
 
 // OpenAI-Codex: API client is instantiated only by the trusted, explicitly enabled workflow job.

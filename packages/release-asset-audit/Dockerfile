@@ -1,5 +1,5 @@
 # OpenAI-Codex_Release & DevOps Manager
-# The release template supplies a reviewed node:24-alpine digest.
+# The protected publication workflow supplies a reviewed node:24-alpine digest.
 ARG NODE_IMAGE
 FROM ${NODE_IMAGE}
 LABEL org.opencontainers.image.source="https://github.com/KingsleyHK0323/GTAV_Mods_Manager"

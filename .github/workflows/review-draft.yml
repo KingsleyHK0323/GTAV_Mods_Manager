@@ -1,0 +1,112 @@
+# OpenAI-Codex_Release & DevOps Manager
+# Owner-only acceptance draft. No ref creation, publication, deployment or editing of earlier drafts.
+name: Acceptance review draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact reviewed 40-character lowercase SHA of the protected Source_Code head
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gtavmm-acceptance-review-draft
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Source_Code' &&
+      github.ref_protected && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner && github.event.sender.type == 'User' &&
+      vars.GTAVMM_ENABLE_REVIEW_DRAFT == 'true' && inputs.expected_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm protected branch and exact owner-selected SHA before building
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_ACTOR" = KingsleyHK0323
+          test "$GITHUB_TRIGGERING_ACTOR" = KingsleyHK0323
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/Source_Code" \
+            --jq 'select(.name == "Source_Code" and .protected == true) | .commit.sha')"
+          test "$head" = "$EXPECTED_SHA"
+
+  test-gate:
+    needs: authorize
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  notes:
+    needs: authorize
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release-notes-preview.yml
+
+  platforms:
+    needs: authorize
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-verification.yml
+
+  draft:
+    needs: [authorize, test-gate, notes, platforms]
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Source_Code' &&
+      github.ref_protected && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner && github.event.sender.type == 'User' &&
+      vars.GTAVMM_ENABLE_REVIEW_DRAFT == 'true' && inputs.expected_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Set up Node.js without dependency caches
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Verify the pinned writer and attach only this run's data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPOSITORY: ${{ github.repository }}
+          NOTES_SHA256: ${{ needs.notes.outputs.notes_sha256 }}
+          ENABLE_REVIEW_DRAFT: ${{ vars.GTAVMM_ENABLE_REVIEW_DRAFT }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$NOTES_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir "$assets"
+          download() {
+            gh run download "$GITHUB_RUN_ID" --repo "$GH_REPOSITORY" --name "$1" --dir "$assets/$2"
+          }
+          download "release-title-preview-$GITHUB_REF_NAME-$GITHUB_SHA" titles
+          download "unsigned-nsis-$GITHUB_SHA" nsis
+          download "unsigned-deb-$GITHUB_SHA" deb
+          download "unsigned-dmg-$GITHUB_SHA" dmg
+          download "linux-executable-$GITHUB_SHA" linux
+
+          # Never execute downloaded build products, dependency scripts or an unchecked source tree.
+          writer="$RUNNER_TEMP/prepare-release.mjs"
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GH_REPOSITORY/contents/.github/scripts/prepare-release.mjs?ref=$GITHUB_SHA" > "$writer"
+          echo "258542ffaa2bf58d337947124c1fb4f0907cdc81c82f66000bd56533129f4c55  $writer" | sha256sum --check --strict
+          node "$writer"

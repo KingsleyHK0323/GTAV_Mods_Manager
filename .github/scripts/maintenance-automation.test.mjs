@@ -71,6 +71,7 @@ function makeReuseApi(plan, overrides = {}) {
   const api = {
     createdBranches: 0,
     createdPullRequests: 0,
+    async listOpenMaintenance() { return overrides.pending ?? []; },
     async listPullRequests() {
       listCount += 1;
       return overrides.pullRequests?.(listCount, pr) ?? [structuredClone(pr)];
@@ -93,7 +94,13 @@ function makeReuseApi(plan, overrides = {}) {
       };
     },
     async createBranchCommit() { api.createdBranches += 1; return { sha: headSha }; },
-    async createDraftPullRequest() { api.createdPullRequests += 1; return structuredClone(pr); },
+    async createDraftPullRequest(body) {
+      api.createdPullRequests += 1;
+      assert.equal(body.draft, true);
+      assert.equal(body.head, plan.branch);
+      assert.equal(body.base, 'Source_Code');
+      return overrides.created?.(structuredClone(pr)) ?? structuredClone(pr);
+    },
   };
   return api;
 }
@@ -256,4 +263,42 @@ test('an existing maintenance PR is reused only after current base/head, reposit
     }],
   });
   await assert.rejects(createOrReuseDraftMaintenancePr(plan, forkedPr), /unexpected maintenance pull request/);
+});
+
+test('draft creation verifies the returned head and reads back the same open draft', async () => {
+  const plan = makePlan();
+  const fresh = { pullRequests: (n, pr) => n <= 2 ? [] : [structuredClone(pr)] };
+  const ok = makeReuseApi(plan, fresh);
+  assert.equal((await createOrReuseDraftMaintenancePr(plan, ok, { createDraft: true })).status, 'created');
+  assert.equal(ok.createdPullRequests, 1);
+  const wrong = makeReuseApi(plan, { ...fresh, created: pr => {
+    pr.head.sha = 'e'.repeat(40);
+    return pr;
+  } });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, wrong, { createDraft: true }), /unexpected head/);
+  const missing = makeReuseApi(plan, { pullRequests: () => [] });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, missing, { createDraft: true }), /changed during verification/);
+  assert.equal(missing.createdPullRequests, 1);
+});
+
+test('an outstanding bot review of the same kind prevents duplicate PRs across base changes', async () => {
+  const plan = makePlan();
+  const open = { state: 'open', base: { ref: 'Source_Code' },
+    user: { login: 'github-actions[bot]', id: 41898282 },
+    head: { ref: 'codex/' + plan.kind + '-abcde1234567-123456789abc', repo: { full_name: repository } } };
+  const api = makeReuseApi(plan, { pullRequests: () => [], pending: [open] });
+  assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'pending-review');
+  assert.equal(api.createdBranches + api.createdPullRequests, 0);
+  const incomplete = makeReuseApi(plan, { pullRequests: () => [], pending: Array(100).fill(open) });
+  await assert.rejects(createOrReuseDraftMaintenancePr(plan, incomplete), /list is incomplete/);
+  assert.equal(incomplete.createdBranches + incomplete.createdPullRequests, 0);
+});
+
+test('hosted maintenance verifies the branch without any permission to create or approve PRs', async () => {
+  const plan = makePlan();
+  const api = makeReuseApi(plan, { pullRequests: () => [] });
+  api.createDraftPullRequest = undefined;
+  const result = await createOrReuseDraftMaintenancePr(plan, api);
+  assert.deepEqual(result, { status: 'branch-ready', branch: plan.branch, sha: headSha, pullRequest: null });
+  assert.equal(api.createdPullRequests, 0);
 });

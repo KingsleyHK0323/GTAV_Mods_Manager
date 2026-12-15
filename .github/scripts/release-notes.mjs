@@ -1,11 +1,13 @@
 // OpenAI-Codex: Build a bounded release-period title attachment from explicit GitHub API pages.
+// OpenAI-Codex_Release & DevOps Manager
 import { createHash } from 'node:crypto';
 
 const FULL_SHA = /^[a-f0-9]{40}$/i;
 const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
-const MAX_COMPARE_COMMITS = 250;
+const REVIEW_TAG = /^review-[0-9a-f]{40}$/;
+const MAX_COMPARE_COMMITS = 10000;
 const PAGE_SIZE = 100;
-const MAX_TITLE_CODEPOINTS = 500;
+const MAX_TITLE_CODEPOINTS = 8192;
 const MAX_MARKDOWN_BYTES = 2 * 1024 * 1024;
 
 function validRepository(repository) {
@@ -14,12 +16,11 @@ function validRepository(repository) {
 
 function validReleaseRecord(release) {
   return Boolean(release && Number.isSafeInteger(release.id) && release.id > 0 &&
-    typeof release.tag_name === 'string' && RELEASE_TAG.test(release.tag_name) &&
     typeof release.draft === 'boolean');
 }
 
 export function selectLatestPublishedRelease(releases, targetTag) {
-  if (!Array.isArray(releases) || typeof targetTag !== 'string' || !RELEASE_TAG.test(targetTag)) {
+  if (!Array.isArray(releases) || typeof targetTag !== 'string' || !(RELEASE_TAG.test(targetTag) || REVIEW_TAG.test(targetTag))) {
     throw new Error('Release baseline input is invalid.');
   }
   const ids = new Set();
@@ -29,7 +30,11 @@ export function selectLatestPublishedRelease(releases, targetTag) {
       throw new Error('Release list contains invalid or duplicate records.');
     }
     ids.add(release.id);
+    // Review and untagged drafts have no published version to resolve.
     if (release.draft) continue;
+    if (typeof release.tag_name !== 'string' || !RELEASE_TAG.test(release.tag_name)) {
+      throw new Error('A published release has an invalid version tag.');
+    }
     if (typeof release.published_at !== 'string' || !Number.isFinite(Date.parse(release.published_at))) {
       throw new Error('A published release is missing a valid publication date.');
     }
@@ -72,9 +77,10 @@ async function collectPages(fetchPage, label) {
 }
 
 function validateComparisonPage(page, baseSha, headSha, expectedTotal) {
-  if (!page || !page.base_commit || !page.head_commit ||
+  if (!page || !page.base_commit ||
       page.base_commit.sha?.toLowerCase() !== baseSha.toLowerCase() ||
-      page.head_commit.sha?.toLowerCase() !== headSha.toLowerCase() ||
+      (page.head_commit && page.head_commit.sha?.toLowerCase() !== headSha.toLowerCase()) ||
+      (page.merge_base_commit && page.merge_base_commit.sha?.toLowerCase() !== baseSha.toLowerCase()) ||
       page.total_commits !== expectedTotal || !Array.isArray(page.commits) ||
       page.commits.length > PAGE_SIZE || !['ahead', 'identical'].includes(page.status) ||
       !Number.isSafeInteger(page.ahead_by) || page.ahead_by !== expectedTotal ||
@@ -93,7 +99,7 @@ async function readCompleteComparison(api, baseSha, headSha) {
   if (typeof api.compareCommits !== 'function') throw new Error('Commit comparison API is unavailable.');
   const first = await api.compareCommits(baseSha.toLowerCase(), headSha.toLowerCase(), 1);
   const total = first?.total_commits;
-  if (!Number.isSafeInteger(total) || total < 0 || total > MAX_COMPARE_COMMITS) {
+  if (!Number.isSafeInteger(total) || total < 1 || total > MAX_COMPARE_COMMITS) {
     throw new Error('Commit comparison is incomplete or exceeds the verified API limit.');
   }
   validateComparisonPage(first, baseSha, headSha, total);
@@ -115,42 +121,64 @@ async function readCompleteComparison(api, baseSha, headSha) {
     }
   }
   if (all.length !== total) throw new Error('Commit comparison total does not match the paginated commit list.');
+  // The comparison endpoint omits head_commit. Its final page must end at the requested SHA.
+  if (all.at(-1)?.sha !== headSha.toLowerCase() || seen.has(baseSha.toLowerCase())) {
+    throw new Error('Commit comparison endpoints do not match the requested range.');
+  }
   return { baseSha: baseSha.toLowerCase(), headSha: headSha.toLowerCase(), commits: all };
 }
 
+async function readInitialHistory(api, headSha) {
+  const history = await collectPages(page => api.listCommits(headSha, page), 'Initial commit history');
+  if (history[0]?.sha?.toLowerCase() !== headSha) throw new Error('Initial history is missing the requested commit.');
+  const seen = new Set();
+  const commits = history.reverse().map(item => {
+    const sha = item?.sha?.toLowerCase();
+    if (!FULL_SHA.test(sha || '') || seen.has(sha)) throw new Error('Initial history contains an invalid or duplicate commit.');
+    seen.add(sha);
+    return { sha, title: safeTitle(item.commit?.message, 'Commit') };
+  });
+  return { baseSha: null, headSha, commits };
+}
+
 async function mergedPullRequestsForCommits(api, repository, commits) {
-  if (typeof api.listCommitPullRequests !== 'function') throw new Error('Commit-to-pull-request API is unavailable.');
+  if (!commits.length) return [];
+  const included = new Set(commits.map(commit => commit.sha));
+  // Read actual PR metadata once per page instead of making one API request per commit.
+  const closed = await collectPages(page => api.listClosedPullRequests(page), 'Closed pull-request');
   const byNumber = new Map();
-  for (const commit of commits) {
-    const associated = await collectPages(page => api.listCommitPullRequests(commit.sha, page), 'Commit pull-request');
-    for (const pr of associated) {
-      if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1 || typeof pr.title !== 'string' ||
-          typeof pr.state !== 'string' || (pr.merged_at !== null && typeof pr.merged_at !== 'string') ||
-          typeof pr.base?.ref !== 'string' || typeof pr.base?.repo?.full_name !== 'string') {
-        throw new Error('Commit-associated pull-request metadata is incomplete.');
-      }
-      if (pr.state !== 'closed' || !pr.merged_at) continue;
-      if (!Number.isFinite(Date.parse(pr.merged_at))) throw new Error('Merged pull-request date is invalid.');
-      if (pr.base.repo.full_name !== repository || pr.base.ref !== 'Source_Code') continue;
-      const title = safeTitle(pr.title, 'Pull request');
-      const prior = byNumber.get(pr.number);
-      if (prior && prior.title !== title) throw new Error('A pull-request title changed during comparison.');
-      byNumber.set(pr.number, { number: pr.number, title });
+  for (const pr of closed) {
+    if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1 || typeof pr.title !== 'string' ||
+        pr.state !== 'closed' || (pr.merged_at !== null && typeof pr.merged_at !== 'string') ||
+        typeof pr.base?.ref !== 'string' || typeof pr.base?.repo?.full_name !== 'string') {
+      throw new Error('Closed pull-request metadata is incomplete.');
     }
+    if (pr.merged_at === null || pr.base.repo.full_name !== repository || pr.base.ref !== 'Source_Code') continue;
+    if (!Number.isFinite(Date.parse(pr.merged_at)) || !FULL_SHA.test(pr.merge_commit_sha || '')) {
+      throw new Error('Merged pull-request identity or date is invalid.');
+    }
+    const merge = pr.merge_commit_sha.toLowerCase();
+    if (!included.has(merge)) continue;
+    const title = safeTitle(pr.title, 'Pull request');
+    const prior = byNumber.get(pr.number);
+    if (prior && (prior.title !== title || prior.merge !== merge)) throw new Error('A pull request changed during comparison.');
+    byNumber.set(pr.number, { number: pr.number, title, merge });
   }
   return [...byNumber.values()].sort((left, right) => left.number - right.number);
 }
 
 export async function createCommitNotesMarkdown({ api, repository, targetTag, headSha, publishedReleases }) {
-  if (!api || !validRepository(repository) || typeof targetTag !== 'string' || !RELEASE_TAG.test(targetTag) ||
+  const review = REVIEW_TAG.test(targetTag || '') && targetTag === 'review-' + headSha;
+  if (!api || !validRepository(repository) || typeof targetTag !== 'string' || !(review || RELEASE_TAG.test(targetTag)) ||
       !FULL_SHA.test(headSha || '') || !Array.isArray(publishedReleases) ||
       typeof api.resolveTagCommit !== 'function') {
     throw new Error('Commit notes generation input is invalid.');
   }
   const targetHead = headSha.toLowerCase();
-  const resolvedTarget = await api.resolveTagCommit(targetTag);
+  const resolvedTarget = review ? await api.resolveProtectedSource() : await api.resolveTagCommit(targetTag);
   if (!FULL_SHA.test(resolvedTarget || '') || resolvedTarget.toLowerCase() !== targetHead) {
-    throw new Error('Target release tag no longer resolves to the requested full commit SHA.');
+    throw new Error(review ? 'Protected source head no longer matches the request.' :
+      'Target release tag no longer resolves to the requested full commit SHA.');
   }
   const baseline = selectLatestPublishedRelease(publishedReleases, targetTag);
   const lines = [
@@ -159,29 +187,26 @@ export async function createCommitNotesMarkdown({ api, repository, targetTag, he
     'Target: `' + targetTag + '` (`' + targetHead + '`)','',
     'This attachment supplements the native GitHub release notes. The native release body is preserved.', '',
   ];
-  let range;
-  let pullRequests = [];
-  if (!baseline) {
-    lines.push('No earlier published release is available. No commit comparison or associated pull-request title list was generated.');
-  } else {
-    const baseSha = await api.resolveTagCommit(baseline.tag_name);
-    if (!FULL_SHA.test(baseSha || '')) throw new Error('Previous published release did not resolve to a full commit SHA.');
-    range = await readCompleteComparison(api, baseSha, targetHead);
-    pullRequests = await mergedPullRequestsForCommits(api, repository, range.commits);
+  const baseSha = baseline && await api.resolveTagCommit(baseline.tag_name);
+  const range = baseline ? await readCompleteComparison(api, baseSha, targetHead) : await readInitialHistory(api, targetHead);
+  const pullRequests = await mergedPullRequestsForCommits(api, repository, range.commits);
+  if (baseline) {
     lines.push(
       'Previous published baseline: `' + baseline.tag_name + '` (`' + range.baseSha + '`) published at `' + new Date(Date.parse(baseline.published_at)).toISOString() + '`.',
       'Comparison range: `' + range.baseSha + '...' + range.headSha + '`.', '',
-      '## Commit titles (' + range.commits.length + ')', '',
     );
-    if (range.commits.length === 0) lines.push('No commits in this range.');
-    else for (const commit of range.commits) {
-      lines.push('- [`' + commit.sha.slice(0, 12) + '`](https://github.com/' + repository + '/commit/' + commit.sha + ') — ' + commit.title);
-    }
-    lines.push('', '## Merged pull-request titles (' + pullRequests.length + ')', '');
-    if (pullRequests.length === 0) lines.push('No merged pull requests targeting `Source_Code` were associated with these commits.');
-    else for (const pr of pullRequests) {
-      lines.push('- [#' + pr.number + '](https://github.com/' + repository + '/pull/' + pr.number + ') — ' + pr.title);
-    }
+  } else {
+    lines.push('No earlier published release is available. The list covers the complete history of the target.', '');
+  }
+  lines.push('## Commit titles (' + range.commits.length + ')', '');
+  if (range.commits.length === 0) lines.push('No commits in this range.');
+  else for (const commit of range.commits) {
+    lines.push('- [`' + commit.sha.slice(0, 12) + '`](https://github.com/' + repository + '/commit/' + commit.sha + ') — ' + commit.title);
+  }
+  lines.push('', '## Merged pull-request titles (' + pullRequests.length + ')', '');
+  if (pullRequests.length === 0) lines.push('No merged pull requests targeting `Source_Code` were associated with these commits.');
+  else for (const pr of pullRequests) {
+    lines.push('- [#' + pr.number + '](https://github.com/' + repository + '/pull/' + pr.number + ') — ' + pr.title);
   }
   const markdown = lines.join('\n') + '\n';
   const data = Buffer.from(markdown, 'utf8');
@@ -192,9 +217,9 @@ export async function createCommitNotesMarkdown({ api, repository, targetTag, he
     sha256: createHash('sha256').update(data).digest('hex'),
     data,
     baselineTag: baseline?.tag_name ?? null,
-    baselineSha: range?.baseSha ?? null,
+    baselineSha: range.baseSha,
     targetSha: targetHead,
-    commitCount: range?.commits.length ?? null,
-    pullRequestCount: baseline ? pullRequests.length : null,
+    commitCount: range.commits.length,
+    pullRequestCount: pullRequests.length,
   };
 }

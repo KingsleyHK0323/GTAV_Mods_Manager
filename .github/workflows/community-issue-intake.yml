@@ -8,9 +8,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: community-intake-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   validate-intake:
-    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_ISSUE_INTAKE == 'true' &&
+      github.event.sender.type == 'User' && github.event.issue.user.type == 'User'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -30,4 +37,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_ISSUE_INTAKE: ${{ vars.GTAVMM_ENABLE_ISSUE_INTAKE }}
         run: node .github/scripts/community-automation.mjs intake

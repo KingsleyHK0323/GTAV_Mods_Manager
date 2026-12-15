@@ -53,3 +53,21 @@ test('continues exact pages, rejects malformed pages and missing context', async
     repository: 'KingsleyHK0323/GTAV_Mods_Manager', token: 'x', fetchImpl: async () => response(500, [])
   }), /HTTP 500/);
 });
+
+test('review drafts cannot replace the published release or block asset counts', async () => {
+  const release = record(8, 'v1.0.0-beta', '2026-11-15T00:29:08Z');
+  const result = selectLatestPublishedReleaseForRead([
+    record(9, 'review-' + 'a'.repeat(40), null, true),
+    { ...release, assets: [{ id: 1, state: 'uploaded', name: 'raw title' }, { id: 2, state: 'uploaded' }] },
+  ]);
+  assert.deepEqual(result, { ...release, asset_count: 2 });
+  const duplicate = { id: 8, state: 'uploaded' };
+  for (const assets of [null, [duplicate, duplicate], [{ id: 7, state: 'new' }], [null]]) {
+    assert.throws(() => selectLatestPublishedReleaseForRead([{ ...release, assets }]), /asset metadata/);
+  }
+  assert.throws(() => selectLatestPublishedReleaseForRead([{ ...release, tag_name: 'review-invalid' }]), /tag/);
+  await assert.rejects(readLatestPublishedRelease({
+    repository: 'KingsleyHK0323/GTAV_Mods_Manager', token: 'synthetic', apiUrl: 'https://example.org/',
+    fetchImpl: async () => assert.fail('unexpected request'),
+  }), /origin/);
+});

@@ -1,4 +1,4 @@
-// OpenAI-Codex: Open a draft PR on a new maintenance branch without updating Source_Code directly.
+// OpenAI-Codex: Create a verified maintenance branch and leave PR creation to a reviewer.
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -118,12 +118,13 @@ async function main() {
     repository: process.env.GITHUB_REPOSITORY || '',
     token: process.env.GITHUB_TOKEN || '',
   });
-  const result = await createOrReuseDraftMaintenancePr(plan, api);
-  const message = result.status === 'created'
-    ? 'Created a draft maintenance PR: ' + result.pullRequest.html_url
+  const result = await createOrReuseDraftMaintenancePr(plan, api, { createDraft: false });
+  const message = result.status === 'branch-ready'
+    ? 'Verified branch `' + result.branch + '` at `' + result.sha + '`. [Compare changes](https://github.com/' +
+      plan.repository + '/compare/' + plan.baseBranch + '...' + result.branch + '?expand=1)'
     : result.status === 'reused'
-      ? 'Reused the existing draft maintenance PR: ' + result.pullRequest.html_url
-      : 'No maintenance PR was created.';
+      ? 'Verified the existing draft maintenance PR at ' + result.pullRequest.html_url
+      : 'A previous review exists. No new maintenance branch was requested.';
   console.log(message);
   if (process.env.GITHUB_STEP_SUMMARY && path.isAbsolute(process.env.GITHUB_STEP_SUMMARY)) {
     const { appendFile } = await import('node:fs/promises');

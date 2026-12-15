@@ -13,16 +13,27 @@ export function selectLatestPublishedReleaseForRead(releases) {
   const published = [];
   for (const release of releases) {
     if (!release || !Number.isSafeInteger(release.id) || release.id < 1 ||
-        typeof release.tag_name !== 'string' || !RELEASE_TAG.test(release.tag_name) ||
         typeof release.draft !== 'boolean' || seen.has(release.id)) {
       throw new Error('GitHub release metadata is invalid or duplicated.');
     }
     seen.add(release.id);
     if (release.draft) continue;
+    if (typeof release.tag_name !== 'string' || !RELEASE_TAG.test(release.tag_name)) {
+      throw new Error('Published release tag is invalid.');
+    }
     if (typeof release.published_at !== 'string' || !Number.isFinite(Date.parse(release.published_at))) {
       throw new Error('Published release date is invalid.');
     }
-    published.push({ id: release.id, tag_name: release.tag_name, draft: false, published_at: release.published_at });
+    const selected = { id: release.id, tag_name: release.tag_name, draft: false, published_at: release.published_at };
+    if (release.assets !== undefined) {
+      if (!Array.isArray(release.assets) || release.assets.some(asset =>
+        !Number.isSafeInteger(asset?.id) || asset.id <= 0 || asset.state !== 'uploaded') ||
+        new Set(release.assets.map(asset => asset.id)).size !== release.assets.length) {
+        throw new Error('Published release asset metadata is incomplete or duplicated.');
+      }
+      selected.asset_count = release.assets.length;
+    }
+    published.push(selected);
   }
   published.sort((left, right) => Date.parse(right.published_at) - Date.parse(left.published_at));
   if (published.length > 1 && Date.parse(published[0].published_at) === Date.parse(published[1].published_at)) {
@@ -42,7 +53,7 @@ export async function readLatestPublishedRelease({
     throw new Error('Release metadata read context is invalid.');
   }
   const root = new URL(apiUrl);
-  if (root.protocol !== 'https:') throw new Error('GitHub API URL must use HTTPS.');
+  if (root.href !== 'https://api.github.com/') throw new Error('Unexpected GitHub API origin.');
   const releases = [];
   for (let page = 1; page <= 100; page += 1) {
     const url = new URL('/repos/' + repository + '/releases', root);

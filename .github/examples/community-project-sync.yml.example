@@ -1,34 +1,59 @@
 # OpenAI-Codex
-# Dormant template. Read only trusted base-branch code, never a pull request checkout.
-name: Synchronize linked issues to one approved project
+# Optional project reconciliation. Never check out a PR branch or pass its content to a shell.
+name: Verify or synchronize project issues
 on:
   issues:
     types: [opened, reopened, closed]
   pull_request_target:
     types: [closed]
     branches: [Source_Code]
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: Source item
+        type: choice
+        required: true
+        default: issue
+        options: [issue, merged-pr]
+      number:
+        description: Same-repository issue or merged pull request number
+        type: string
+        required: true
+      mode:
+        description: Verify the source only or reconcile the approved project
+        type: choice
+        required: true
+        default: verify
+        options: [verify, sync]
 permissions: {}
 concurrency:
-  group: gtavmm-project-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: gtavmm-project-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
   cancel-in-progress: false
 jobs:
   sync:
     if: >-
       github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.repository_id == '1261155644' &&
+      github.repository_owner_id == '157894869' &&
       github.event.repository.default_branch == 'Source_Code' &&
-      (github.event_name == 'issues' ||
+      github.ref == 'refs/heads/Source_Code' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/Source_Code' && github.actor == 'KingsleyHK0323' &&
+        github.triggering_actor == 'KingsleyHK0323' && (inputs.mode == 'verify' || inputs.mode == 'sync')) ||
+       github.event_name == 'issues' ||
        (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
         github.event.pull_request.base.repo.full_name == github.repository &&
         github.event.pull_request.base.ref == 'Source_Code')) &&
-      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' &&
-      vars.GTAVMM_ENABLE_PROJECT_SYNC == 'true' &&
-      vars.GTAVMM_PROJECT_ID != '' &&
-      vars.GTAVMM_PROJECT_STATUS_FIELD_ID != '' &&
-      vars.GTAVMM_PROJECT_STATUS_FIELD_NAME != '' &&
-      vars.GTAVMM_PROJECT_TODO_OPTION_ID != '' &&
-      vars.GTAVMM_PROJECT_TODO_OPTION_NAME != '' &&
-      vars.GTAVMM_PROJECT_DONE_OPTION_ID != '' &&
-      vars.GTAVMM_PROJECT_DONE_OPTION_NAME != ''
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') ||
+       (vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' &&
+        vars.GTAVMM_ENABLE_PROJECT_SYNC == 'true' &&
+        vars.GTAVMM_PROJECT_ID != '' &&
+        vars.GTAVMM_PROJECT_STATUS_FIELD_ID != '' &&
+        vars.GTAVMM_PROJECT_STATUS_FIELD_NAME != '' &&
+        vars.GTAVMM_PROJECT_TODO_OPTION_ID != '' &&
+        vars.GTAVMM_PROJECT_TODO_OPTION_NAME != '' &&
+        vars.GTAVMM_PROJECT_DONE_OPTION_ID != '' &&
+        vars.GTAVMM_PROJECT_DONE_OPTION_NAME != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: project-sync
@@ -37,16 +62,26 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check out the trusted default branch
+        id: source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/Source_Code
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
-      - name: Recheck issue, project field and status before each change
+      - name: Verify the current source item without a project credential
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'verify'
         env:
+          GTAVMM_CHECKOUT_SHA: ${{ steps.source.outputs.commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/project-sync.mjs
+      - name: Check the source and live project field before each change
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'sync'
+        env:
+          GTAVMM_CHECKOUT_SHA: ${{ steps.source.outputs.commit }}
           GITHUB_TOKEN: ${{ github.token }}
           GTAVMM_PROJECTS_TOKEN: ${{ secrets.GTAVMM_PROJECTS_TOKEN }}
           GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
@@ -58,4 +93,4 @@ jobs:
           GTAVMM_PROJECT_TODO_OPTION_NAME: ${{ vars.GTAVMM_PROJECT_TODO_OPTION_NAME }}
           GTAVMM_PROJECT_DONE_OPTION_ID: ${{ vars.GTAVMM_PROJECT_DONE_OPTION_ID }}
           GTAVMM_PROJECT_DONE_OPTION_NAME: ${{ vars.GTAVMM_PROJECT_DONE_OPTION_NAME }}
-        run: node .github/scripts/community-automation.mjs project
+        run: node .github/scripts/project-sync.mjs

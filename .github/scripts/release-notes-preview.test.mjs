@@ -1,4 +1,5 @@
 // OpenAI-Codex: Verify release-note preview wrapper with synthetic API data only.
+// OpenAI-Codex_Release & DevOps Manager
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildReleaseNotesPreview, ReadOnlyReleaseApi } from './release-notes-preview.mjs';
@@ -22,9 +23,9 @@ test('builds a bounded artifact while preserving the native release description'
     publishedReleases: [{ id: 1, tag_name: 'v1.0.0-beta', draft: false, published_at: '2026-11-15T00:00:00Z' }],
     api: {
       async resolveTagCommit(tag) { return tag === 'v1.0.0-beta' ? baseSha : headSha; },
-      async compareCommits(base, head) { return page(base, head, [{ sha: 'c'.repeat(40), commit: { message: 'Add issue flow @here ::warning::\nInjected body' } }]); },
-      async listCommitPullRequests() { return [{
-        number: 56, title: 'Community automation', state: 'closed', merged_at: '2026-12-01T00:00:00Z',
+      async compareCommits(base, head) { return page(base, head, [{ sha: headSha, commit: { message: 'Add issue flow @here ::warning::\nInjected body' } }]); },
+      async listClosedPullRequests() { return [{
+        number: 56, merge_commit_sha: headSha, title: 'Community automation', state: 'closed', merged_at: '2026-12-01T00:00:00Z',
         base: { ref: 'Source_Code', repo: { full_name: repository } },
       }]; },
     },
@@ -56,4 +57,28 @@ test('rejects unsupported tags and short commit identities before API calls', as
   const api = { async resolveTagCommit() { called = true; } };
   await assert.rejects(buildReleaseNotesPreview({ api, repository, targetTag: 'latest', headSha: 'abc', publishedReleases: [] }), /tag or commit is invalid/);
   assert.equal(called, false);
+});
+
+test('review collects title metadata only from trusted read endpoints', async () => {
+  const calls = [];
+  const api = new ReadOnlyReleaseApi({
+    repository, token: 'synthetic',
+    fetchImpl: async (url, options) => {
+      calls.push(url.pathname + url.search);
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'error');
+      if (url.pathname.endsWith('/branches/Source_Code')) return Response.json({ name: 'Source_Code', protected: true, commit: { sha: headSha } });
+      if (url.pathname.endsWith('/commits')) return Response.json([{ sha: headSha, commit: { message: 'Actual title' } }]);
+      if (url.pathname.endsWith('/pulls')) return Response.json([]);
+      throw new Error('Unexpected local test endpoint.');
+    },
+  });
+  const result = await buildReleaseNotesPreview({
+    repository, headSha, targetTag: 'review-' + headSha, api, publishedReleases: [],
+  });
+  assert.match(result.data.toString(), /Actual title/);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.at(-1).endsWith('/pulls?state=closed&base=Source_Code&sort=created&direction=asc&per_page=100&page=1'));
+  await assert.rejects(api.request('https://example.invalid/'), /not trusted/);
+  assert.throws(() => new ReadOnlyReleaseApi({ repository, token: 'synthetic', apiUrl: 'https://example.invalid' }), /not trusted/);
 });

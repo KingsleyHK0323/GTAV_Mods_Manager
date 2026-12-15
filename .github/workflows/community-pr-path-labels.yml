@@ -1,4 +1,4 @@
-# OpenAI-Codex: Opt-in path labels using a pinned action and trusted repository configuration.
+# OpenAI-Codex: Opt-in path labels using trusted configuration and existing labels only.
 name: Community pull request path labels
 
 on:
@@ -9,9 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: community-path-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   label-paths:
-    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_PR_PATH_LABELS == 'true' &&
+      github.event.sender.type == 'User' && github.event.pull_request.user.type == 'User'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -23,9 +30,13 @@ jobs:
         with:
           ref: refs/heads/Source_Code
           persist-credentials: false
-      - name: Apply existing labels from changed paths only
-        uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v5
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          repo-token: ${{ github.token }}
-          configuration-path: .github/labeler.yml
-          sync-labels: false
+          node-version: 22
+      - name: Apply existing labels after checking the current pull request and catalog
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_PR_PATH_LABELS: ${{ vars.GTAVMM_ENABLE_PR_PATH_LABELS }}
+        run: node .github/scripts/community-automation.mjs labels

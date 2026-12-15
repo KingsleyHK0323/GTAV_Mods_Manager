@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# OpenAI-Codex_Release & DevOps Manager: Serialize draft requests for each version.
+concurrency:
+  group: gtavmm-stable-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate-release:
     name: Validate stable release tag and versions
@@ -88,6 +93,13 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+
+  notes:
+    needs: validate-release
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release-notes-preview.yml
 
   build-windows:
     needs: test-gate
@@ -169,37 +181,41 @@ jobs:
     name: Prepare verified release draft
     needs:
       - build-windows
+      - notes
+    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: write
     steps:
-      # OpenAI-Codex: Load the reviewed script from the exact release commit.
-      - name: Checkout release source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Set up Node.js
+      - name: Set up Node.js without dependency caches
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: 24
+          package-manager-cache: false
 
-      - name: Attach and verify installers in a release draft
+      - name: Verify the pinned writer and attach only this run's data
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPOSITORY: ${{ github.repository }}
+          NOTES_SHA256: ${{ needs.notes.outputs.notes_sha256 }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$NOTES_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir "$assets"
+          download() {
+            gh run download "$GITHUB_RUN_ID" --repo "$GH_REPOSITORY" --name "$1" --dir "$assets/$2"
+          }
+          download "release-title-preview-$GITHUB_REF_NAME-$GITHUB_SHA" titles
+          download installers-windows installers-windows
 
-          assets_directory="$RUNNER_TEMP/release-assets"
-          mkdir -p "$assets_directory/installers-windows"
-          gh run download "$GITHUB_RUN_ID" \
-            --repo "$GH_REPOSITORY" \
-            --name installers-windows \
-            --dir "$assets_directory/installers-windows"
-
-          node .github/scripts/prepare-release.mjs
+          # Never execute downloaded build products, dependency scripts or an unchecked source tree.
+          writer="$RUNNER_TEMP/prepare-release.mjs"
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GH_REPOSITORY/contents/.github/scripts/prepare-release.mjs?ref=$GITHUB_SHA" > "$writer"
+          echo "258542ffaa2bf58d337947124c1fb4f0907cdc81c82f66000bd56533129f4c55  $writer" | sha256sum --check --strict
+          node "$writer"

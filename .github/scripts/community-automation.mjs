@@ -1,7 +1,7 @@
 // OpenAI-Codex
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { planIntake } from './issue-intake.mjs';
+import { inspectIssue, planIntake } from './issue-intake.mjs';
 
 export const welcomeMarker = '<!-- gtavmm-first-contribution -->';
 export const staleWarningMarker = '<!-- gtavmm-stale-warning:v1 -->';
@@ -15,9 +15,61 @@ const DEFAULT_WARNING_DAYS = 30;
 const MAX_PAGES = 100;
 const PER_PAGE = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SHA_PATTERN = /^[a-f0-9]{40}$/;
+const TRUSTED_REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
+const PATH_LABELS = ['rust', 'javascript', 'documentation', 'github_actions'];
+const PATH_PATTERNS = {
+  rust: ['crates/**/*.rs'],
+  javascript: ['crates/gtavmm-app/**/*.{js,jsx,ts,tsx}'],
+  documentation: ['README.md', 'Change Log.md', 'docs/**/*.md'],
+  github_actions: ['.github/**'],
+};
+const STALE_PROTECTED_LABELS = ['security', 'keep-open', 'pinned', 'in-progress'];
 
 function positiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
+}
+
+function humanActor(actor) {
+  return Boolean(actor?.type === 'User' && positiveInteger(actor.id) && typeof actor.login === 'string' && LOGIN_PATTERN.test(actor.login));
+}
+
+function eligibleIntakeIssue(issue, number) {
+  return Boolean(issue?.number === number && issue.state === 'open' && !issue.pull_request && humanActor(issue.user));
+}
+
+// Accept only the top-level label names in the restricted labeler configuration.
+export function configuredPathLabels(text) {
+  if (typeof text !== 'string') return null;
+  const rules = new Map();
+  let current;
+  let stage = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || /^[ \t]*#/.test(line)) continue;
+    const heading = /^"([a-z_-]+)":[ \t]*$/.exec(line);
+    if (heading) {
+      current = heading[1];
+      if (!PATH_LABELS.includes(current) || rules.has(current)) return null;
+      rules.set(current, []);
+      stage = 0;
+    } else if (current && stage === 0 && line === '  - changed-files:') stage = 1;
+    else if (current && stage === 1 && line === '      - any-glob-to-any-file:') stage = 2;
+    else {
+      const pattern = /^          - "([^"\r\n]+)"[ \t]*$/.exec(line);
+      if (!current || stage !== 2 || !pattern) return null;
+      rules.get(current).push(pattern[1]);
+    }
+  }
+  return rules.size === PATH_LABELS.length && PATH_LABELS.every(name =>
+    JSON.stringify(rules.get(name)) === JSON.stringify(PATH_PATTERNS[name])) ? [...rules.keys()] : null;
+}
+
+function pathHasLabel(path, label) {
+  if (label === 'rust') return /^crates\/(?:[^/]+\/)*[^/]+\.rs$/.test(path);
+  if (label === 'javascript') return /^crates\/gtavmm-app\/(?:[^/]+\/)*[^/]+\.(?:js|jsx|ts|tsx)$/.test(path);
+  if (label === 'documentation') return path === 'README.md' || path === 'Change Log.md' ||
+    /^docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path);
+  return label === 'github_actions' && path.startsWith('.github/');
 }
 
 function timestamp(value) {
@@ -139,11 +191,25 @@ function recentUnreviewedActivity(events, comments, cutoff, warning) {
   return { blocked, latestAt };
 }
 
-export async function runIssueIntake(client, { enabled, issueNumber }) {
+function lastLabelChangeOwnedByBot(events, label) {
+  if (!Array.isArray(events)) return false;
+  const changes = events.filter(event => ['labeled', 'unlabeled'].includes(event?.event) &&
+    event.label?.name?.toLowerCase() === label.toLowerCase());
+  if (!changes.length || changes.some(event => timestamp(event.created_at) === null)) return false;
+  const latestAt = Math.max(...changes.map(event => timestamp(event.created_at)));
+  const latest = changes.filter(event => timestamp(event.created_at) === latestAt);
+  return latest.length === 1 && latest[0].event === 'labeled' &&
+    latest[0].actor?.login === BOT_LOGIN && latest[0].actor?.type === 'Bot';
+}
+
+export async function runIssueIntake(client, { enabled, issueNumber, eventType, sender }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
-  if (!positiveInteger(issueNumber)) return { status: 'invalid-event', writes: 0 };
+  if (!positiveInteger(issueNumber) || eventType !== 'issues' || !humanActor(sender)) {
+    return { status: 'invalid-event', writes: 0 };
+  }
   const issue = await client.getIssue(issueNumber);
-  if (issue.state !== 'open' || issue.pull_request) return { status: 'not-open-issue', writes: 0 };
+  if (!eligibleIntakeIssue(issue, issueNumber)) return { status: 'not-open-human-issue', writes: 0 };
+  const stillEligible = latest => eligibleIntakeIssue(latest, issueNumber) && latest.user.id === issue.user.id;
   const [labels, comments] = await Promise.all([client.listLabels(), client.listIssueComments(issueNumber)]);
   const plan = planIntake(issue, comments, labels);
   if (!plan) return { status: 'no-change', writes: 0 };
@@ -154,7 +220,8 @@ export async function runIssueIntake(client, { enabled, issueNumber }) {
       client.getIssue(issueNumber), client.listIssueComments(issueNumber), client.listLabels(),
     ]);
     const latestPlan = planIntake(latest, latestComments, latestLabels);
-    if (latest.state === 'open' && !latest.pull_request && latestPlan?.labelsToRemove.includes(label) &&
+    const timeline = await client.listIssueTimeline(issueNumber);
+    if (stillEligible(latest) && lastLabelChangeOwnedByBot(timeline, label) && latestPlan?.labelsToRemove.includes(label) &&
         labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
       await client.removeIssueLabel(issueNumber, label);
       writes++;
@@ -162,11 +229,11 @@ export async function runIssueIntake(client, { enabled, issueNumber }) {
   }
 
   if (plan.reminder) {
-    const [latest, latestComments] = await Promise.all([
-      client.getIssue(issueNumber), client.listIssueComments(issueNumber),
+    const [latest, latestComments, latestLabels] = await Promise.all([
+      client.getIssue(issueNumber), client.listIssueComments(issueNumber), client.listLabels(),
     ]);
-    if (latest.state === 'open' && !latest.pull_request) {
-      const currentPlan = planIntake(latest, latestComments, labels);
+    if (stillEligible(latest)) {
+      const currentPlan = planIntake(latest, latestComments, latestLabels);
       if (currentPlan?.reminder) {
         const { id, body } = currentPlan.reminder;
         if (id === null) {
@@ -185,7 +252,7 @@ export async function runIssueIntake(client, { enabled, issueNumber }) {
       client.getIssue(issueNumber), client.listIssueComments(issueNumber), client.listLabels(),
     ]);
     const latestPlan = planIntake(latest, latestComments, latestLabels);
-    if (latest.state === 'open' && !latest.pull_request && latestPlan?.labelsToAdd.includes(label) &&
+    if (stillEligible(latest) && latestPlan?.labelsToAdd.includes(label) &&
         !labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
       await client.addIssueLabel(issueNumber, label);
       writes++;
@@ -200,10 +267,11 @@ export async function runFirstContribution(client, {
   eventType,
   sender,
   author,
+  intakeEnabled = false,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   if (!positiveInteger(issueNumber) || !['issues', 'pull_request_target'].includes(eventType) ||
-      sender?.type !== 'User' || !positiveInteger(sender.id) || !LOGIN_PATTERN.test(sender.login ?? '') ||
+      !humanActor(sender) || !humanActor(author) ||
       sender.id !== author?.id || sender.login !== author?.login) {
     return { status: 'invalid-or-nonhuman-event', writes: 0 };
   }
@@ -213,9 +281,12 @@ export async function runFirstContribution(client, {
   }
   const issue = await client.getIssue(issueNumber);
   const expectedPullRequest = eventType === 'pull_request_target';
-  if (issue.state !== 'open' || Boolean(issue.pull_request) !== expectedPullRequest ||
-      issue.user?.id !== author.id || issue.user?.login !== author.login) {
+  if (issue.number !== issueNumber || issue.state !== 'open' || Boolean(issue.pull_request) !== expectedPullRequest ||
+      !humanActor(issue.user) || issue.user.id !== author.id || issue.user.login !== author.login) {
     return { status: 'stale-event', writes: 0 };
+  }
+  if (!expectedPullRequest && intakeEnabled && inspectIssue(issue.title, issue.body)?.missing.length) {
+    return { status: 'handled-by-intake', writes: 0 };
   }
   const comments = await client.listIssueComments(issueNumber);
   if (comments.some(comment => ownedBotComment(comment, welcomeMarker))) {
@@ -225,8 +296,9 @@ export async function runFirstContribution(client, {
   const [latest, latestComments] = await Promise.all([
     client.getIssue(issueNumber), client.listIssueComments(issueNumber),
   ]);
-  if (latest.state !== 'open' || Boolean(latest.pull_request) !== expectedPullRequest ||
-      latest.user?.id !== author.id || latest.user?.login !== author.login ||
+  if (latest.number !== issueNumber || latest.state !== 'open' || Boolean(latest.pull_request) !== expectedPullRequest ||
+      !humanActor(latest.user) || latest.user.id !== author.id || latest.user.login !== author.login ||
+      (!expectedPullRequest && intakeEnabled && inspectIssue(latest.title, latest.body)?.missing.length) ||
       latestComments.some(comment => ownedBotComment(comment, welcomeMarker))) {
     return { status: 'changed-before-write', writes: 0 };
   }
@@ -237,19 +309,67 @@ export async function runFirstContribution(client, {
   return { status: 'welcomed', writes: 1 };
 }
 
+export async function runPathLabels(client, { enabled, eventType, event, configText }) {
+  if (enabled !== true) return { status: 'disabled', writes: 0 };
+  const original = event?.pull_request;
+  if (eventType !== 'pull_request_target' || !['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(event?.action) ||
+      !humanActor(event?.sender) || !humanActor(original?.user) || !positiveInteger(original?.number) ||
+      !SHA_PATTERN.test(original?.head?.sha ?? '') || !SHA_PATTERN.test(original?.base?.sha ?? '') ||
+      original.base.ref !== 'Source_Code') return { status: 'invalid-event', writes: 0 };
+  const requiredLabels = configuredPathLabels(configText);
+  if (!requiredLabels) return { status: 'blocked-invalid-label-configuration', writes: 0 };
+  const [latest, labels] = await Promise.all([client.getPullRequest(original.number), client.listLabels()]);
+  const matches = pr => pr?.number === original.number && pr.state === 'open' && humanActor(pr.user) &&
+    pr.user.id === original.user.id && pr.head?.sha === original.head.sha &&
+    pr.base?.sha === original.base.sha && pr.base?.ref === 'Source_Code';
+  if (!matches(latest)) return { status: 'stale-pull-request', writes: 0 };
+  const catalog = labelNames(labels);
+  const missingLabels = requiredLabels.filter(label => !catalog.has(label));
+  if (missingLabels.length) return { status: 'blocked-missing-path-labels', writes: 0, missingLabels };
+  if (!positiveInteger(latest.changed_files) || latest.changed_files > 3000) return { status: 'blocked-incomplete-files', writes: 0 };
+  const files = await client.listPullRequestFiles(original.number);
+  if (!Array.isArray(files) || files.length !== latest.changed_files || files.some(file =>
+    typeof file.filename !== 'string' || /[\\\x00-\x1f]/.test(file.filename) ||
+    file.filename.split('/').some(part => !part || part === '.' || part === '..'))) {
+    return { status: 'blocked-incomplete-files', writes: 0 };
+  }
+  const wanted = requiredLabels.filter(label => files.some(file => pathHasLabel(file.filename, label)));
+  let writes = 0;
+  for (const label of wanted) {
+    const [current, currentLabels] = await Promise.all([client.getPullRequest(original.number), client.listLabels()]);
+    if (!matches(current) || current.changed_files !== latest.changed_files ||
+        requiredLabels.some(name => !labelNames(currentLabels).has(name))) return { status: 'changed-before-write', writes };
+    if (labelNames(current.labels).has(label)) continue;
+    await client.addIssueLabel(original.number, label);
+    writes++;
+  }
+  return { status: writes ? 'updated' : 'no-change', writes };
+}
+
 export async function runStaleSweep(client, {
   enabled,
   now = Date.now(),
   inactiveDays = DEFAULT_INACTIVE_DAYS,
   warningDays = DEFAULT_WARNING_DAYS,
+  allowedIssues,
+  minCreatedAt,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0, issues: 0 };
+  const cutoff = timestamp(minCreatedAt);
   if (!Number.isSafeInteger(inactiveDays) || inactiveDays < 7 || inactiveDays > 365 ||
       !Number.isSafeInteger(warningDays) || warningDays < 7 || warningDays > 180 ||
-      !Number.isFinite(now)) return { status: 'invalid-config', writes: 0, issues: 0 };
+      !Number.isFinite(now) || cutoff === null || new Date(cutoff).toISOString() !== minCreatedAt || cutoff > now ||
+      !Array.isArray(allowedIssues) || !allowedIssues.length || allowedIssues.length > 100 ||
+      allowedIssues.some(number => !positiveInteger(number)) || new Set(allowedIssues).size !== allowedIssues.length) {
+    return { status: 'invalid-config', writes: 0, issues: 0 };
+  }
+  const eligible = (issue, number) => openUnassignedIssue(issue) && issue.number === number &&
+    humanActor(issue.user) && issue.locked === false && timestamp(issue.created_at) !== null &&
+    timestamp(issue.created_at) >= cutoff && timestamp(issue.created_at) <= now &&
+    !STALE_PROTECTED_LABELS.some(label => labelNames(issue.labels).has(label));
   const labels = await client.listLabels();
   if (!labelNames(labels).has('stale')) return { status: 'blocked-missing-stale-label', writes: 0, issues: 0 };
-  const issues = await client.listOpenIssues();
+  const issues = allowedIssues.map(number => ({ number }));
   let writes = 0;
   let examined = 0;
 
@@ -261,7 +381,7 @@ export async function runStaleSweep(client, {
       ownedBotComment(comment, staleWarningMarker));
     const activity = currentWarning && classifyActivityAfter(latest, latestTimeline,
       warningTimestamp(currentWarning), currentWarning);
-    if (!currentWarning || !openUnassignedIssue(latest) || activity?.kind !== 'automation' ||
+    if (!currentWarning || !eligible(latest, number) || activity?.kind !== 'automation' ||
         !Number.isFinite(activity.at) || activity.at <= warningTimestamp(currentWarning)) return null;
     return client.updateIssueComment(warning.id, staleMessage(inactiveDays, warningDays, activity.at));
   };
@@ -274,10 +394,11 @@ export async function runStaleSweep(client, {
       ownedBotComment(comment, staleWarningMarker));
     const activity = currentWarning && classifyActivityAfter(latest, latestTimeline,
       warningTimestamp(currentWarning), currentWarning);
-    if (!currentWarning || !openUnassignedIssue(latest) ||
+    if (!currentWarning || !eligible(latest, number) ||
         !['none', 'automation'].includes(activity?.kind)) return { applied: false, refreshed: false };
     let applied = false;
     if (!labelNames(latest.labels).has('stale')) {
+      if (!labelNames(await client.listLabels()).has('stale')) return { applied: false, refreshed: false };
       await client.addIssueLabel(number, 'stale');
       writes++;
       applied = true;
@@ -290,24 +411,26 @@ export async function runStaleSweep(client, {
   for (const summary of issues) {
     if (!positiveInteger(summary?.number)) continue;
     let issue = await client.getIssue(summary.number);
-    if (!openUnassignedIssue(issue)) continue;
+    if (!eligible(issue, summary.number)) continue;
     examined++;
     let comments = await client.listIssueComments(issue.number);
-    let warning = comments.find(comment => ownedBotComment(comment, staleWarningMarker));
+    const warnings = comments.filter(comment => ownedBotComment(comment, staleWarningMarker));
+    if (warnings.length > 1) continue;
+    let warning = warnings[0];
 
     if (!warning) {
       const lastUpdate = timestamp(issue.updated_at);
       if (lastUpdate === null || now - lastUpdate < inactiveDays * DAY_MS) continue;
       const before = await client.getIssue(issue.number);
       const commentsBefore = await client.listIssueComments(issue.number);
-      if (!openUnassignedIssue(before) || before.updated_at !== issue.updated_at ||
+      if (!eligible(before, issue.number) || before.updated_at !== issue.updated_at ||
           commentsBefore.some(comment => ownedBotComment(comment, staleWarningMarker))) continue;
       await client.createIssueComment(issue.number, staleMessage(inactiveDays, warningDays, now));
       writes++;
       issue = await client.getIssue(issue.number);
       comments = await client.listIssueComments(issue.number);
       warning = comments.find(comment => ownedBotComment(comment, staleWarningMarker));
-      if (!warning || !openUnassignedIssue(issue)) continue;
+      if (!warning || !eligible(issue, summary.number)) continue;
       const timeline = await client.listIssueTimeline(issue.number);
       const recentActivity = recentUnreviewedActivity(
         timeline, comments, now - inactiveDays * DAY_MS, warning,
@@ -333,13 +456,13 @@ export async function runStaleSweep(client, {
         const before = await client.getIssue(issue.number);
         const latestTimeline = await client.listIssueTimeline(issue.number);
         const latestActivity = classifyActivityAfter(before, latestTimeline, warningAt, warning);
-        if (!openUnassignedIssue(before) || latestActivity.kind !== 'human' || latestActivity.at !== activity.at) continue;
+        if (!eligible(before, issue.number) || latestActivity.kind !== 'human' || latestActivity.at !== activity.at) continue;
         await client.updateIssueComment(warning.id, staleMessage(inactiveDays, warningDays, now));
         writes++;
         issue = await client.getIssue(issue.number);
         comments = await client.listIssueComments(issue.number);
         warning = comments.find(comment => comment.id === warning.id && ownedBotComment(comment, staleWarningMarker));
-        if (!warning || !openUnassignedIssue(issue)) continue;
+        if (!warning || !eligible(issue, summary.number)) continue;
         timeline = await client.listIssueTimeline(issue.number);
         activity = classifyActivityAfter(issue, timeline, warningTimestamp(warning), warning);
         if (!['none', 'automation'].includes(activity.kind)) continue;
@@ -368,7 +491,7 @@ export async function runStaleSweep(client, {
     const currentWarningAt = warningTimestamp(currentWarning);
     if (!currentWarning || currentWarningAt !== warningAt || currentWarning.body !== warning.body ||
         now - currentWarningAt < warningDays * DAY_MS ||
-        hasHumanCommentAfter(commentsBeforeClose, warningAt) || !openUnassignedIssue(beforeClose) ||
+        hasHumanCommentAfter(commentsBeforeClose, warningAt) || !eligible(beforeClose, issue.number) ||
         !labelNames(beforeClose.labels).has('stale')) continue;
     const timelineBeforeClose = await client.listIssueTimeline(issue.number);
     const finalActivity = classifyActivityAfter(beforeClose, timelineBeforeClose,
@@ -379,6 +502,17 @@ export async function runStaleSweep(client, {
       continue;
     }
     if (finalActivity.kind !== 'none') continue;
+    const [lastIssue, lastComments, lastTimeline, lastLabels] = await Promise.all([
+      client.getIssue(issue.number), client.listIssueComments(issue.number),
+      client.listIssueTimeline(issue.number), client.listLabels(),
+    ]);
+    const lastWarnings = lastComments.filter(comment => ownedBotComment(comment, staleWarningMarker));
+    const lastWarning = lastWarnings.length === 1 && lastWarnings[0].id === warning.id ? lastWarnings[0] : null;
+    if (!eligible(lastIssue, issue.number) || lastIssue.updated_at !== beforeClose.updated_at ||
+        !labelNames(lastIssue.labels).has('stale') || !labelNames(lastLabels).has('stale') ||
+        !lastWarning || lastWarning.body !== currentWarning.body || warningTimestamp(lastWarning) !== warningAt ||
+        now - warningTimestamp(lastWarning) < warningDays * DAY_MS || hasHumanCommentAfter(lastComments, warningAt) ||
+        classifyActivityAfter(lastIssue, lastTimeline, warningAt, lastWarning).kind !== 'none') continue;
     await client.closeIssue(issue.number);
     writes++;
   }
@@ -516,11 +650,6 @@ export async function runProjectSync(client, { enabled, config, event, repositor
   return { status, writes };
 }
 
-function isMaintainerPermission(permission) {
-  return (permission?.permission === 'admin' && permission?.role_name === 'admin') ||
-    (permission?.permission === 'write' && permission?.role_name === 'maintain');
-}
-
 function discussionIssueMarker(repository, number) {
   return `<!-- gtavmm-discussion-bridge:${repository}#${number} -->`;
 }
@@ -535,10 +664,11 @@ function ownedBridgeIssue(issue, marker) {
     issue.body.split(/\r?\n/).includes(marker));
 }
 
-function validDiscussionComment(comment, { discussionId, repository, number, author }) {
-  return Boolean(comment && comment.discussion?.id === discussionId &&
+function validDiscussionComment(comment, { commentId, discussionId, repository, number, owner }) {
+  return Boolean(comment && comment.id === commentId && comment.discussion?.id === discussionId &&
     comment.discussion?.number === number && comment.discussion?.repository?.nameWithOwner?.toLowerCase() === repository.toLowerCase() &&
-    comment.author?.login === author && comment.body === discussionCommand);
+    comment.author?.__typename === 'User' && comment.author.id === owner.node_id &&
+    comment.author.login?.toLowerCase() === owner.login.toLowerCase() && comment.body === discussionCommand);
 }
 
 export async function runDiscussionToIssue(client, {
@@ -547,23 +677,35 @@ export async function runDiscussionToIssue(client, {
   discussionNumber,
   discussionCommentNodeId,
   commentAuthor,
+  commentAuthorId,
+  sender,
+  ownerId,
+  eventType,
+  eventAction,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   if (!REPO_PATTERN.test(repository ?? '') || !positiveInteger(discussionNumber) ||
+      eventType !== 'discussion_comment' || eventAction !== 'created' ||
       typeof discussionCommentNodeId !== 'string' || !discussionCommentNodeId ||
-      !LOGIN_PATTERN.test(commentAuthor ?? '')) return { status: 'invalid-event', writes: 0 };
+      !positiveInteger(ownerId) || commentAuthorId !== ownerId || !humanActor(sender) || sender.id !== ownerId ||
+      sender.login !== commentAuthor) return { status: 'invalid-or-unapproved-event', writes: 0 };
 
-  const permission = await client.getCollaboratorPermission(commentAuthor);
-  if (!isMaintainerPermission(permission)) return { status: 'not-a-current-maintainer', writes: 0 };
-  let discussion = await client.getDiscussion(discussionNumber);
-  if (!discussion || discussion.number !== discussionNumber || discussion.closed ||
-      discussion.repository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase()) {
-    return { status: 'discussion-unavailable', writes: 0 };
-  }
-  let comment = await client.getDiscussionComment(discussionCommentNodeId);
-  if (!validDiscussionComment(comment, { discussionId: discussion.id, repository, number: discussionNumber, author: commentAuthor })) {
-    return { status: 'confirmation-not-current', writes: 0 };
-  }
+  // Bind approval to the current repository owner and the live comment, using the repository token.
+  const verifyConfirmation = async () => {
+    const [repo, discussion, comment] = await Promise.all([
+      client.getRepository(), client.getDiscussion(discussionNumber), client.getDiscussionComment(discussionCommentNodeId),
+    ]);
+    const owner = repo?.owner;
+    if (repo?.full_name?.toLowerCase() !== repository.toLowerCase() || owner?.type !== 'User' ||
+        owner.id !== ownerId || !owner.node_id || owner.login?.toLowerCase() !== repository.split('/')[0].toLowerCase() ||
+        owner.login.toLowerCase() !== commentAuthor.toLowerCase() || !discussion || discussion.number !== discussionNumber ||
+        discussion.closed !== false || discussion.repository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase() ||
+        !validDiscussionComment(comment, { commentId: discussionCommentNodeId, discussionId: discussion.id,
+          repository, number: discussionNumber, owner })) return null;
+    return discussion;
+  };
+  const discussion = await verifyConfirmation();
+  if (!discussion) return { status: 'confirmation-not-current', writes: 0 };
 
   const marker = discussionIssueMarker(repository, discussionNumber);
   let issue = await client.findIssueByMarker(marker);
@@ -571,17 +713,13 @@ export async function runDiscussionToIssue(client, {
   if (!issue) {
     const labels = labelNames(await client.listLabels());
     if (!labels.has('bug')) return { status: 'blocked-missing-bug-label', writes: 0 };
-    const [latestPermission, latestDiscussion, latestComment, duplicate] = await Promise.all([
-      client.getCollaboratorPermission(commentAuthor),
-      client.getDiscussion(discussionNumber),
-      client.getDiscussionComment(discussionCommentNodeId),
+    const [latestDiscussion, duplicate, latestLabels] = await Promise.all([
+      verifyConfirmation(),
       client.findIssueByMarker(marker),
+      client.listLabels(),
     ]);
-    if (!isMaintainerPermission(latestPermission) || !latestDiscussion || latestDiscussion.closed ||
-        latestDiscussion.id !== discussion.id ||
-        !validDiscussionComment(latestComment, {
-          discussionId: latestDiscussion.id, repository, number: discussionNumber, author: commentAuthor,
-        })) return { status: 'confirmation-not-current', writes: 0 };
+    if (!latestDiscussion || latestDiscussion.id !== discussion.id) return { status: 'confirmation-not-current', writes: 0 };
+    if (!labelNames(latestLabels).has('bug')) return { status: 'blocked-missing-bug-label', writes: 0 };
     issue = ownedBridgeIssue(duplicate, marker) ? duplicate : null;
     if (!issue) {
       const title = `[Confirmed bug from Discussion #${discussionNumber}]`;
@@ -595,24 +733,22 @@ export async function runDiscussionToIssue(client, {
   if (!positiveInteger(issue.number)) return { status: 'existing-issue-invalid', writes: 0 };
   const backlink = discussionBacklinkMarker(repository, discussionNumber);
   let comments = await client.listDiscussionComments(discussion.id);
-  if (comments.some(item => item.author?.login === BOT_LOGIN && item.body?.includes(backlink))) {
+  const ownsBacklink = item => item.author?.login === BOT_LOGIN && item.author?.__typename === 'Bot' &&
+    typeof item.body === 'string' && item.body.split(/\r?\n/).includes(backlink);
+  if (comments.some(ownsBacklink)) {
     return { status: issue.createdByBridge ? 'created-and-linked' : 'already-linked', writes: issue.createdByBridge ? 1 : 0 };
   }
 
-  const [latestPermission, latestDiscussion, latestComment, latestComments] = await Promise.all([
-    client.getCollaboratorPermission(commentAuthor),
-    client.getDiscussion(discussionNumber),
-    client.getDiscussionComment(discussionCommentNodeId),
+  const [latestDiscussion, latestComments, latestIssue] = await Promise.all([
+    verifyConfirmation(),
     client.listDiscussionComments(discussion.id),
+    client.getIssue(issue.number),
   ]);
-  if (!isMaintainerPermission(latestPermission) || !latestDiscussion || latestDiscussion.closed ||
-      latestDiscussion.id !== discussion.id ||
-      !validDiscussionComment(latestComment, {
-        discussionId: latestDiscussion.id, repository, number: discussionNumber, author: commentAuthor,
-      })) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
-  if (!latestComments.some(item => item.author?.login === BOT_LOGIN && item.body?.includes(backlink))) {
+  if (!latestDiscussion || latestDiscussion.id !== discussion.id || !ownedBridgeIssue(latestIssue, marker) ||
+      latestIssue.number !== issue.number) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
+  if (!latestComments.some(ownsBacklink)) {
     const response = await client.addDiscussionComment(discussion.id,
-      `A tracking Issue was created: ${issue.html_url}\n${backlink}`);
+      `A tracking Issue was created: https://github.com/${repository}/issues/${issue.number}\n${backlink}`);
     if (!response) throw new Error('GitHub did not confirm the Discussion backlink.');
     return { status: 'created-and-linked', writes: issue.createdByBridge ? 2 : 1 };
   }
@@ -620,12 +756,11 @@ export async function runDiscussionToIssue(client, {
 }
 
 export class GitHubApiClient {
-  constructor({ repository, token, projectsToken, maintainerCheckToken, apiUrl = 'https://api.github.com' }) {
+  constructor({ repository, token, projectsToken, apiUrl = 'https://api.github.com' }) {
     this.repository = safeRepo(repository);
     if (typeof token !== 'string' || !token) throw new Error('GitHub token is unavailable.');
     this.token = token;
     this.projectsToken = projectsToken;
-    this.maintainerCheckToken = maintainerCheckToken;
     this.apiUrl = new URL(apiUrl);
     if (this.apiUrl.protocol !== 'https:') throw new Error('GitHub API URL must use HTTPS.');
     this.owner = repository.split('/')[0];
@@ -635,7 +770,8 @@ export class GitHubApiClient {
   async request(path, { method = 'GET', body, token = this.token, allowNotFound = false } = {}) {
     if (!token) throw new Error('Required GitHub token is unavailable.');
     const url = new URL(path, this.apiUrl.href.endsWith('/') ? this.apiUrl : `${this.apiUrl.href}/`);
-    if (url.origin !== this.apiUrl.origin || !url.pathname.startsWith(`/repos/${this.repository}/`)) {
+    const repositoryPath = `/repos/${this.repository}`;
+    if (url.origin !== this.apiUrl.origin || (url.pathname !== repositoryPath && !url.pathname.startsWith(repositoryPath + '/'))) {
       throw new Error('GitHub API path is outside the configured repository.');
     }
     const response = await fetch(url, {
@@ -680,8 +816,10 @@ export class GitHubApiClient {
 
   path(suffix) { return `/repos/${this.repository}/${suffix}`; }
 
+  getRepository() { return this.request(`/repos/${this.repository}`); }
   getIssue(number) { return this.request(this.path(`issues/${number}`)); }
   getPullRequest(number) { return this.request(this.path(`pulls/${number}`)); }
+  listPullRequestFiles(number) { return this.listRest(this.path(`pulls/${number}/files`)); }
   listIssueComments(number) { return this.listRest(this.path(`issues/${number}/comments`)); }
   listIssueTimeline(number) { return this.listRest(this.path(`issues/${number}/timeline`)); }
   listLabels() { return this.listRest(this.path('labels')); }
@@ -712,16 +850,10 @@ export class GitHubApiClient {
 
   async findIssueByMarker(marker) {
     const issues = await this.listRest(this.path('issues'), { state: 'all' });
-    return issues.find(issue => !issue.pull_request && issue.user?.login === BOT_LOGIN && issue.user?.type === 'Bot' &&
-      typeof issue.body === 'string' && issue.body.split(/\r?\n/).includes(marker)) ?? null;
-  }
-
-  async getCollaboratorPermission(login) {
-    if (!LOGIN_PATTERN.test(login ?? '')) return null;
-    return this.request(this.path(`collaborators/${encodeURIComponent(login)}/permission`), {
-      token: this.maintainerCheckToken,
-      allowNotFound: true,
-    });
+    const matches = issues.filter(issue => !issue.pull_request && issue.user?.login === BOT_LOGIN && issue.user?.type === 'Bot' &&
+      typeof issue.body === 'string' && issue.body.split(/\r?\n/).includes(marker));
+    if (matches.length > 1) throw new Error('Multiple bot-owned Issues have the same Discussion marker.');
+    return matches[0] ?? null;
   }
 
   async getDiscussion(number) {
@@ -737,7 +869,7 @@ export class GitHubApiClient {
   async getDiscussionComment(id) {
     const query = `query($id: ID!) {
       node(id: $id) {
-        ... on DiscussionComment { id body author { login } discussion { id number repository { nameWithOwner } } }
+        ... on DiscussionComment { id body author { login __typename ... on User { id } } discussion { id number repository { nameWithOwner } } }
       }
     }`;
     return (await this.graphql(query, { id }))?.node ?? null;
@@ -751,7 +883,7 @@ export class GitHubApiClient {
         node(id: $id) {
           ... on Discussion {
             comments(first: 100, after: $after) {
-              nodes { id body createdAt updatedAt author { login } }
+              nodes { id body createdAt updatedAt author { login __typename } }
               pageInfo { hasNextPage endCursor }
             }
           }
@@ -904,30 +1036,61 @@ function parseDays(value, fallback, min, max) {
   return days;
 }
 
+function parseIssueNumbers(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const parts = value.split(',').map(part => part.trim());
+  if (parts.length > 100 || parts.some(part => !/^[1-9][0-9]{0,9}$/.test(part))) return null;
+  const numbers = parts.map(Number);
+  return new Set(numbers).size === numbers.length ? numbers : null;
+}
+
+function parseOwnerId(value) {
+  return typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) ? Number(value) : null;
+}
+
 function readEvent() {
   const path = process.env.GITHUB_EVENT_PATH;
   if (!path) throw new Error('GitHub event file is unavailable.');
   return readFile(path, 'utf8').then(JSON.parse);
 }
 
+export function trustedCommunityContext(feature, env, event) {
+  const events = {
+    intake: ['issues'], welcome: ['issues', 'pull_request_target'], labels: ['pull_request_target'],
+    stale: ['schedule', 'workflow_dispatch'], discussion: ['discussion_comment'],
+  };
+  return Boolean(events[feature]?.includes(env.GITHUB_EVENT_NAME) && env.GITHUB_REPOSITORY === TRUSTED_REPOSITORY &&
+    env.GITHUB_REF === 'refs/heads/Source_Code' && event?.repository?.full_name === TRUSTED_REPOSITORY);
+}
+
 export function buildAutomationTask(feature, event, env) {
   const repository = safeRepo(env.GITHUB_REPOSITORY);
   const enabled = env.GTAVMM_ENABLE_COMMUNITY_AUTOMATION === 'true';
   if (feature === 'intake') {
-    return { feature, repository, options: { enabled, issueNumber: event.issue?.number } };
+    return { feature, repository, options: {
+      enabled: enabled && env.GTAVMM_ENABLE_ISSUE_INTAKE === 'true' && ['opened', 'edited', 'reopened'].includes(event.action),
+      issueNumber: event.issue?.number, eventType: env.GITHUB_EVENT_NAME, sender: event.sender,
+    } };
   }
   if (feature === 'welcome') {
     return {
       feature,
       repository,
       options: {
-        enabled,
+        enabled: enabled && env.GTAVMM_ENABLE_FIRST_CONTRIBUTION === 'true' && event.action === 'opened',
         issueNumber: event.issue?.number ?? event.pull_request?.number,
         eventType: env.GITHUB_EVENT_NAME,
         sender: event.sender,
         author: event.issue?.user ?? event.pull_request?.user,
+        intakeEnabled: enabled && env.GTAVMM_ENABLE_ISSUE_INTAKE === 'true',
       },
     };
+  }
+  if (feature === 'labels') {
+    return { feature, repository, options: {
+      enabled: enabled && env.GTAVMM_ENABLE_PR_PATH_LABELS === 'true',
+      eventType: env.GITHUB_EVENT_NAME, event,
+    } };
   }
   if (feature === 'stale') {
     return {
@@ -937,6 +1100,8 @@ export function buildAutomationTask(feature, event, env) {
         enabled: enabled && env.GTAVMM_ENABLE_STALE_ACTIONS === 'true',
         inactiveDays: parseDays(env.GTAVMM_STALE_INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS, 7, 365),
         warningDays: parseDays(env.GTAVMM_STALE_WARNING_DAYS, DEFAULT_WARNING_DAYS, 7, 180),
+        allowedIssues: parseIssueNumbers(env.GTAVMM_STALE_ALLOWED_ISSUES),
+        minCreatedAt: env.GTAVMM_STALE_MIN_CREATED_AT,
       },
     };
   }
@@ -965,12 +1130,16 @@ export function buildAutomationTask(feature, event, env) {
       feature,
       repository,
       options: {
-        enabled: enabled && env.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES === 'true' &&
-          Boolean(env.GTAVMM_MAINTAINER_CHECK_TOKEN),
+        enabled: enabled && env.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES === 'true' && Boolean(parseOwnerId(env.GTAVMM_DISCUSSION_OWNER_ID)),
         repository,
         discussionNumber: event.discussion?.number,
         discussionCommentNodeId: event.comment?.node_id,
         commentAuthor: event.comment?.user?.login,
+        commentAuthorId: event.comment?.user?.id,
+        sender: event.sender,
+        ownerId: parseOwnerId(env.GTAVMM_DISCUSSION_OWNER_ID),
+        eventType: env.GITHUB_EVENT_NAME,
+        eventAction: event.action,
       },
     };
   }
@@ -980,17 +1149,22 @@ export function buildAutomationTask(feature, event, env) {
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const feature = argv[0];
   const event = await readEvent();
+  if (['intake', 'welcome', 'labels', 'stale', 'discussion'].includes(feature) &&
+      !trustedCommunityContext(feature, env, event)) return { status: 'blocked-untrusted-context', writes: 0 };
   const task = buildAutomationTask(feature, event, env);
   const client = new GitHubApiClient({
     repository: task.repository,
     token: env.GITHUB_TOKEN,
     projectsToken: env.GTAVMM_PROJECTS_TOKEN,
-    maintainerCheckToken: env.GTAVMM_MAINTAINER_CHECK_TOKEN,
     apiUrl: env.GITHUB_API_URL || 'https://api.github.com',
   });
   let result;
   if (task.feature === 'intake') result = await runIssueIntake(client, task.options);
   else if (task.feature === 'welcome') result = await runFirstContribution(client, task.options);
+  else if (task.feature === 'labels') {
+    const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
+    result = await runPathLabels(client, { ...task.options, configText });
+  }
   else if (task.feature === 'stale') result = await runStaleSweep(client, task.options);
   else if (task.feature === 'project') result = await runProjectSync(client, task.options);
   else result = await runDiscussionToIssue(client, task.options);

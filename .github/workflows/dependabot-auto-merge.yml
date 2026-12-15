@@ -1,20 +1,26 @@
-# OpenAI-Codex: Request native auto-merge only after strict same-repository CI and policy rechecks.
-name: Dependabot native auto-merge request
+# OpenAI-Codex: Merge only a fully verified same-repository Dependabot patch under branch protection.
+name: Dependabot protected merge
 
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "Cross-platform build verification", "CodeQL pull request analysis", "Repository automation validation"]
     types: [completed]
 
 permissions:
   contents: read
 
+concurrency:
+  group: dependabot-patch-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 jobs:
-  request-native-auto-merge:
+  protected-merge:
     if: >-
       vars.GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE == 'true' &&
       github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
-      github.event.workflow_run.name == 'CI' &&
+      github.ref == 'refs/heads/Source_Code' && github.event_name == 'workflow_run' &&
+      github.ref_protected && github.repository_id == '1261155644' && github.repository_owner_id == '157894869' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/npm_and_yarn/') &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.repository.full_name == github.repository &&
@@ -23,8 +29,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       actions: read
-      contents: read
-      pull-requests: write
+      checks: read
+      contents: write
+      pull-requests: read
     steps:
       - name: Check out trusted Source_Code scripts without persisted credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,10 +42,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Request native auto-merge after current policy checks
+      - name: Merge only after current protection and checks pass
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE: ${{ vars.GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE }}
           GTAVMM_DEPENDABOT_NPM_PATCH_ALLOWLIST: ${{ vars.GTAVMM_DEPENDABOT_NPM_PATCH_ALLOWLIST }}
-          GTAVMM_REPOSITORY_POLICY_READ_TOKEN: ${{ secrets.GTAVMM_REPOSITORY_POLICY_READ_TOKEN }}
         run: node .github/scripts/dependabot-auto-merge.mjs enable

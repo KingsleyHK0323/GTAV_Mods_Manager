@@ -2,6 +2,8 @@
 name: Cross-platform build verification
 
 on:
+  # OpenAI-Codex_Release & DevOps Manager: Reuse the identical unsigned matrix for owner review.
+  workflow_call:
   pull_request:
     branches: [Source_Code]
   push:

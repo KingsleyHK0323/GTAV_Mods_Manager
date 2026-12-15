@@ -2,7 +2,7 @@
 
 <!-- OpenAI-Codex_Release & DevOps Manager -->
 
-This offline CLI creates and verifies SHA-256 manifests for GTAV Mods Manager release files. The npm package and GHCR image contain the verifier only. The package is private by default and the publication template is unregistered.
+This offline CLI creates and verifies SHA-256 manifests for GTAV Mods Manager release files. The npm package and GHCR image contain the verifier only. The source manifest is private and registry publication is disabled by default.
 
 ## Local verification
 
@@ -19,11 +19,29 @@ A match establishes consistency with the supplied manifest. Artifact provenance,
 
 ## Publication controls
 
-[The review template](../../.github/examples/publish-private-release-audit.yml.example) has no registered triggers. Its proposed targets are `@kingsleyhk0323/gtavmm-release-assets` on GitHub Packages and `ghcr.io/kingsleyhk0323/gtavmm-release-assets` on GHCR. This example does not set registry visibility. A maintainer must verify access and visibility for both targets before any publication.
+[Release asset audit packages](../../.github/workflows/publish-release-audit.yml) targets only `@kingsleyhk0323/gtavmm-release-assets` on GitHub Packages and `ghcr.io/kingsleyhk0323/gtavmm-release-assets` on GHCR. The [earlier example](../../.github/examples/publish-private-release-audit.yml.example) remains unregistered. The workflow never creates a tag, edits a GitHub Release, builds the desktop application or changes package visibility.
 
-A future activation requires owner approval, code review, a protected `release-package-publishing` environment with required reviewers, and registration of the template in a separate change. The repository variable `GTAVMM_ENABLE_RELEASE_PACKAGE_PUBLISH` and the relevant destination variable `GTAVMM_PUBLISH_NPM` or `GTAVMM_PUBLISH_GHCR` must each be `true`. The npm target additionally requires an approved change to `private: false`. GHCR requires a reviewed Node 24 Alpine digest in `GTAVMM_NODE_ALPINE_DIGEST`, including the `sha256:` prefix.
+### Verify a revision
 
-The example requires a stable published `vMAJOR.MINOR.PATCH` release whose tag matches the package version and resolves to a commit reachable from `Source_Code`. A read-only job stages the CLI and the repository license. Each publisher rechecks the release and tag after environment approval. To suspend future publishing, disable the master variable. If a published version needs to be withdrawn, first pin consumers to the last verified package version or image digest. Registry changes require separate approval.
+Dispatch on `Source_Code` with `expected_sha` set to the complete reviewed lowercase SHA at its current tip. Leave `dry_run` set to `true` to build both candidates on GitHub-hosted infrastructure with read-only repository access. This checks the CLI entry point and records the archive checksums in the job summary. No publication job runs and no build archives are uploaded in this mode.
+
+### Owner-controlled publication
+
+Configure the `release-package-publishing` environment with required reviewers. Check the registry visibility and package access policy independently. The repository's `GITHUB_TOKEN` must be allowed to write packages. No personal token is used.
+
+| Repository variable | Effect |
+| --- | --- |
+| `GTAVMM_ENABLE_RELEASE_PACKAGE_PUBLISH` | Set to `true` to permit a publishing run. |
+| `GTAVMM_PUBLISH_NPM` | Set to `true` to select GitHub Packages. |
+| `GTAVMM_PUBLISH_GHCR` | Set to `true` to select GHCR. |
+| `GTAVMM_PUBLISH_STABLE_TAGS` | Set to `true` to allow a new stable tag to trigger publishing. |
+| `GTAVMM_NODE_ALPINE_DIGEST` | Optional reviewed Node 24 Alpine Linux amd64 SHA-256 digest, including the `sha256:` prefix. The workflow pins a default. |
+
+An approved manual dispatch with `dry_run` set to `false` uses the same reviewed SHA without requiring a tag. The master switch and at least one destination must be enabled. A new stable `vMAJOR.MINOR.PATCH` tag additionally requires the tag switch, must match the tool package version and must resolve to the current `Source_Code` tip. Pre-release, forced, moved and deleted tags cannot authorize publication. Use the manual dry run for testing. Creating a test tag could trigger unrelated desktop release workflows.
+
+Only the temporary package manifest is publishable. The staged package includes the CLI, library, README and license. Registry jobs consume only the current run's archives and verify the publisher's pinned SHA-256 before granting it a token. A reviewed update to `review/publication.mjs` also requires both checksum pins in the workflow to be updated using LF line endings.
+
+Each destination checks its version before writing and reads it back afterward. Matching npm archive SHA-512 or GHCR image configuration SHA-256 values skip the write. A mismatch stops publication. The workflow serializes its own runs. Restrict other writers to prevent an external push racing the GHCR tag check. If a destination fails, inspect the job summary and registry before retrying. Disable the master switch to suspend new publications. Consumers can pin a previously verified package version or image digest. Withdrawals and registry policy changes require separate approval.
 
 ## License
 

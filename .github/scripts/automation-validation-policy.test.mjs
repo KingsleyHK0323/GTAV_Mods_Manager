@@ -1,4 +1,4 @@
-// OpenAI-Codex: Keep repository automation validation read-only for PR, manual and scheduled runs.
+// OpenAI-Codex, OpenAI-Codex_QA: Keep validation read-only and verify every reviewed action by identity and SHA.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -7,26 +7,53 @@ import { fileURLToPath } from 'node:url';
 const workflowPath = fileURLToPath(new URL('../workflows/repo-automation-validation.yml', import.meta.url));
 const workflow = await readFile(workflowPath, 'utf8');
 const testRunner = '.github/scripts/run-automation-script-tests.mjs';
-const node24ActionWorkflowContracts = [
-  ['build-verification.yml', { checkout: 1, 'upload-artifact': 2 }],
-  ['ci.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['codeql-pr.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['community-discussion-bug-issues.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['community-first-contribution.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['community-issue-intake.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['community-pr-path-labels.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['community-stale-issues.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['dependabot-auto-merge.yml', { checkout: 1, 'upload-artifact': 0 }],
-  ['release-notes-preview.yml', { checkout: 1, 'upload-artifact': 1 }],
-  ['repo-automation-validation.yml', { checkout: 2, 'upload-artifact': 1 }],
-  ['source-maintenance-writeback.yml', { checkout: 4, 'upload-artifact': 2 }],
-  ['wiki-api-docs-sync.yml', { checkout: 1, 'upload-artifact': 0 }],
-];
-const node24ActionWorkflowSources = await Promise.all(node24ActionWorkflowContracts.map(async ([name, expectedCounts]) => ({
-  name,
-  expectedCounts,
-  contents: await readFile(fileURLToPath(new URL('../workflows/' + name, import.meta.url)), 'utf8'),
-})));
+const pins = {
+  'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+  'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+  'github/codeql-action/init': '915412ff23e8b7659517e607487dbeae018f2934',
+  'github/codeql-action/analyze': '915412ff23e8b7659517e607487dbeae018f2934',
+  'dtolnay/rust-toolchain': 'd915a31d3cb64096b97269d1c7dd6373c82e7d31',
+  'Swatinem/rust-cache': 'd1527c8f67ef9af357290475d4af4b0fab8f12e0',
+  'tauri-apps/tauri-action': '84b9d35b5fc46c1e45415bdb6144030364f7ebc5',
+};
+const checkout = 'actions/checkout';
+const node = 'actions/setup-node';
+const upload = 'actions/upload-artifact';
+const rust = 'dtolnay/rust-toolchain';
+const codeql = [checkout, 'github/codeql-action/init', 'github/codeql-action/analyze'];
+// The existing stable-tag build retains its own reviewed checkout and upload revisions.
+const stablePins = {
+  ...pins,
+  [checkout]: '11d5960a326750d5838078e36cf38b85af677262',
+  [upload]: 'ea165f8d65b6e75b540449e92b4886f43607fa02',
+};
+const localCi = './.github/workflows/ci.yml';
+const localNotes = './.github/workflows/release-notes-preview.yml';
+const localBuild = './.github/workflows/build-verification.yml';
+const actionsByWorkflow = {
+  'build-verification': [checkout, rust, node, upload, upload],
+  ci: [checkout, rust, 'Swatinem/rust-cache', node],
+  'codeql-pr': codeql,
+  'codeql-source': codeql,
+  'community-acceptance': [checkout, node],
+  'community-discussion-bug-issues': [checkout, node],
+  'community-first-contribution': [checkout, node],
+  'community-issue-intake': [checkout, node],
+  'community-pr-path-labels': [checkout, node],
+  'community-project-sync': [checkout, node],
+  'community-stale-issues': [checkout, node],
+  'dependabot-auto-merge': [checkout, node],
+  'publish-release-audit': [checkout, node, upload, node, 'actions/download-artifact'],
+  release: [checkout, localCi, localNotes, checkout, rust, 'Swatinem/rust-cache', node, 'tauri-apps/tauri-action', upload, node],
+  'release-dispatch': [checkout, node, checkout, node],
+  'release-notes-preview': [checkout, node, upload],
+  'repo-automation-validation': [checkout, node, checkout, node, upload],
+  'review-draft': [localCi, localNotes, localBuild, node],
+  'source-maintenance-writeback': [checkout, rust, node, upload, checkout, node, upload, checkout, rust, node, checkout, node],
+  'wiki-api-docs-sync': [checkout, node],
+};
 
 function jobBlock(name) {
   const lines = workflow.split(/\r?\n/);
@@ -71,26 +98,42 @@ test('workflow discovers every offline helper test without installs or external 
   assert.doesNotMatch(helperJob, /^\s+permissions:/m);
 });
 
-test('changed workflows pin Node 24 checkout and artifact actions by full SHA', () => {
-  const expectedActions = {
-    checkout: { sha: '3d3c42e5aac5ba805825da76410c181273ba90b1', version: 'v7.0.1' },
-    'upload-artifact': { sha: 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', version: 'v7.0.2' },
-  };
-
-  for (const { name, expectedCounts, contents } of node24ActionWorkflowSources) {
-    const declarations = [...contents.matchAll(/^[ \t]*uses:[ \t]+actions\/(checkout|upload-artifact)@/gm)];
-    const pinnedActions = [...contents.matchAll(/^[ \t]*uses:[ \t]+actions\/(checkout|upload-artifact)@([0-9a-f]{40})[ \t]+# (v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*\r?$/gm)];
-    assert.equal(pinnedActions.length, declarations.length, `${name} must keep each selected action SHA-pinned with a version comment`);
-
-    const actualCounts = { checkout: 0, 'upload-artifact': 0 };
-    for (const [, action, sha, version] of pinnedActions) {
-      actualCounts[action] += 1;
-      assert.equal(sha, expectedActions[action].sha, `${name} ${action} SHA`);
-      assert.equal(version, expectedActions[action].version, `${name} ${action} version comment`);
-    }
-    assert.deepEqual(actualCounts, expectedCounts, `${name} selected action count`);
+test('all three same-commit workflow calls are reusable and grant no writes or inherited secrets', async () => {
+  for (const local of [localCi, localNotes, localBuild]) {
+    const text = await readFile(new URL('../workflows/' + local.split('/').at(-1), import.meta.url), 'utf8');
+    assert.match(text, /^  workflow_call:\r?$/m, local);
+    assert.doesNotMatch(text, /^\s*(?:secrets:|[\w-]+:\s*write\b)|\bsecrets[.[]/m, local);
   }
 });
+
+for (const [name, expected] of Object.entries(actionsByWorkflow)) {
+  test(name + ' uses only reviewed local workflows and pinned actions without persisted credentials', async () => {
+    const expectedPins = name === 'release' ? stablePins : pins;
+    const versions = name === 'release' ? { [checkout]: 'v4', [upload]: 'v4' } : { [checkout]: 'v7.0.1', [upload]: 'v7.0.2' };
+    const contents = await readFile(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    const lines = contents.split(/\r?\n/).filter(line => !/^\s*#/.test(line));
+    assert.doesNotMatch(contents, /^\s*secrets:\s*inherit\b/m);
+    const refs = lines.filter(line => /\buses:/.test(line)).map(line => {
+      // Local calls use the caller's commit. The ordered list below restricts both caller and target.
+      const local = /^    uses: (\.\/\.github\/workflows\/[\w-]+\.yml)$/.exec(line.trimEnd());
+      if (local) return local[1];
+      // Include both standalone "- uses:" steps and named steps.
+      const declaration = /^[ \t]+(?:-[ \t]+)?uses:[ \t]+([^@\s]+)@([0-9a-f]{40})(?:[ \t]+# (.+))?$/.exec(line.trimEnd());
+      assert.ok(declaration, name + ' has an unpinned or malformed action');
+      const [, action, sha, version] = declaration;
+      assert.equal(sha, expectedPins[action], name + ': ' + action);
+      if (versions[action]) assert.equal(version, versions[action], name + ': ' + action + ' version');
+      return action;
+    });
+    assert.deepEqual(refs, expected, name + ' action list');
+    const checkoutSteps = lines.join('\n').split(/^      - /m).filter(step => /uses: actions\/checkout@/.test(step));
+    assert.equal(checkoutSteps.length, expected.filter(action => action === checkout).length, name);
+    for (const step of checkoutSteps) {
+      assert.deepEqual(step.match(/^ +persist-credentials:.*$/gm)?.map(line => line.trim()),
+        ['persist-credentials: false'], name + ' checkout credentials');
+    }
+  });
+}
 
 test('PR API documentation preview is the only artifact upload and is read-only and SHA-linked', () => {
   const docsJob = jobBlock('api-docs-preview');

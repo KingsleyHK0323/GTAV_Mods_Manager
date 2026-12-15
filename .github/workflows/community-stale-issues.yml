@@ -15,7 +15,10 @@ concurrency:
 
 jobs:
   stale-issues:
-    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_STALE_ACTIONS == 'true'
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_STALE_ACTIONS == 'true' &&
+      vars.GTAVMM_STALE_ALLOWED_ISSUES != '' && vars.GTAVMM_STALE_MIN_CREATED_AT != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -38,4 +41,6 @@ jobs:
           GTAVMM_ENABLE_STALE_ACTIONS: ${{ vars.GTAVMM_ENABLE_STALE_ACTIONS }}
           GTAVMM_STALE_INACTIVE_DAYS: ${{ vars.GTAVMM_STALE_INACTIVE_DAYS }}
           GTAVMM_STALE_WARNING_DAYS: ${{ vars.GTAVMM_STALE_WARNING_DAYS }}
+          GTAVMM_STALE_ALLOWED_ISSUES: ${{ vars.GTAVMM_STALE_ALLOWED_ISSUES }}
+          GTAVMM_STALE_MIN_CREATED_AT: ${{ vars.GTAVMM_STALE_MIN_CREATED_AT }}
         run: node .github/scripts/community-automation.mjs stale

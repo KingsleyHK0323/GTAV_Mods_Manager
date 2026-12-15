@@ -26,3 +26,13 @@ test('requires exactly one ordered marker pair', () => {
   assert.throws(() => updateRelease(markers + '<!-- gtavmm-latest-release:start -->', release), /exactly once/);
   assert.throws(() => updateRelease('<!-- gtavmm-latest-release:end -->\n<!-- gtavmm-latest-release:start -->', release), /order is invalid/);
 });
+
+test('only a safe numeric count is rendered and regeneration is idempotent', () => {
+  const data = { ...release, asset_count: 3 };
+  const once = updateRelease(markers, data);
+  assert.ok(once.includes('[Release assets](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases/tag/v1.2.3-beta.1): 3'));
+  assert.equal(updateRelease(once, data), once);
+  for (const count of [-1, 3.5, '3', null, Infinity]) {
+    assert.throws(() => updateRelease(markers, { ...data, asset_count: count }), /metadata/);
+  }
+});

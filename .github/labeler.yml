@@ -1,4 +1,4 @@
-# OpenAI-Codex: Path-only labels from the existing repository label set.
+# OpenAI-Codex: Restricted path rules for existing repository labels.
 "rust":
   - changed-files:
       - any-glob-to-any-file:

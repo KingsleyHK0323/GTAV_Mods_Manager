@@ -11,15 +11,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: community-welcome-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   welcome:
-    if: github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_FIRST_CONTRIBUTION == 'true' &&
+      github.event.sender.type == 'User' && (github.event.issue.user.type == 'User' || github.event.pull_request.user.type == 'User')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     steps:
       - name: Check out trusted Source_Code automation, never the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,4 +40,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_FIRST_CONTRIBUTION: ${{ vars.GTAVMM_ENABLE_FIRST_CONTRIBUTION }}
+          GTAVMM_ENABLE_ISSUE_INTAKE: ${{ vars.GTAVMM_ENABLE_ISSUE_INTAKE }}
         run: node .github/scripts/community-automation.mjs welcome

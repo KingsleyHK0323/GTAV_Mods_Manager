@@ -1,0 +1,57 @@
+# OpenAI-Codex_QA: Owner-only acceptance on one designated, disposable issue.
+name: Community acceptance on one owner-created fixture
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Number of the new owner-created community acceptance issue
+        type: string
+        required: true
+      expected_sha:
+        description: Exact reviewed lowercase commit SHA of the protected Source_Code tip
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-acceptance-${{ github.repository_id }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.repository_id == '1261155644' && github.repository_owner_id == '157894869' &&
+      github.event.repository.default_branch == 'Source_Code' &&
+      github.ref == 'refs/heads/Source_Code' && github.ref_protected &&
+      github.actor == 'KingsleyHK0323' && github.actor_id == '157894869' &&
+      github.triggering_actor == 'KingsleyHK0323' && github.event.sender.type == 'User' &&
+      github.event.sender.id == 157894869 && inputs.expected_sha == github.sha &&
+      vars.GTAVMM_COMMUNITY_ACCEPTANCE_ISSUE != '' &&
+      vars.GTAVMM_COMMUNITY_ACCEPTANCE_ISSUE == inputs.issue_number
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the reviewed source without persisted credentials
+        id: source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js without package caches
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Exercise welcome and stale handling with synthetic history and time
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_CHECKOUT_SHA: ${{ steps.source.outputs.commit }}
+          GTAVMM_COMMUNITY_ACCEPTANCE_ISSUE: ${{ vars.GTAVMM_COMMUNITY_ACCEPTANCE_ISSUE }}
+        run: node .github/scripts/community-acceptance.mjs

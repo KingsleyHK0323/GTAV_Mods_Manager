@@ -1,4 +1,4 @@
-# Repository policy and deferred integrations
+# Repository policy and integration examples
 
 <!-- OpenAI-Codex -->
 
@@ -21,18 +21,18 @@ The command `node .github/scripts/governance-policy.mjs` exits with 0 for all ch
 
 ## Release notifications across repositories
 
-The [sender](release-dispatch.yml.example) expects an approved destination repository distinct from the source, a trusted owner and an explicit comma-separated allowlist. All three repository variables use the `RELEASE_DISPATCH_` prefix. The suffixes are `DESTINATION_REPOSITORY`, `TRUSTED_DESTINATION_OWNER` and `ALLOWED_DESTINATIONS`. The switch `RELEASE_DISPATCH_ENABLED` defaults to off. The protected `release-dispatch` environment would hold a destination-scoped `GTAVMM_RELEASE_DISPATCH_TOKEN` and require review.
+The [registered sender](../workflows/release-dispatch.yml) validates the published release and current source before completing a signal. With `RELEASE_DISPATCH_SIGNAL_ENABLED=true`, a published, non-draft, non-prerelease version can produce a `GTAVMM notice <tag>` run. The owner can verify the original published beta on the current `Source_Code` commit without a recipient credential.
 
-The [receiver](repository-dispatch-receiver.yml.example) belongs in the separate destination under its own review. Its trusted default branch must include the [shared validator](../scripts/release-dispatch/release-dispatch.mjs) at the same repository-relative path. The receiver expects `RELEASE_DISPATCH_RECEIVE_ENABLED`, `RELEASE_DISPATCH_RECEIVER_REPOSITORY`, `RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER`, `RELEASE_DISPATCH_ALLOWED_RECEIVERS` and the verified numeric `RELEASE_DISPATCH_SENDER_ID` of the configured owner. The sample requires the sender identity to be KingsleyHK0323.
+A polling receiver should verify the source repository, workflow path, event, ref, release metadata and successful verification job and step before dispatching a local `gtavmm.release-published` event. A title or digest alone cannot authenticate a sender. The payload contains the tag ref, version and deterministic event ID. Keep the destination identity and receipt history in the destination repository.
 
-Only the release ref, version and deterministic event ID are accepted. The ID supports duplicate detection but does not authenticate an event. The receiver checks the sender, destination and payload, then logs the validated ID. It performs no release or deployment. Confirm event delivery separately for the identity that actually publishes releases.
+The [sender example](release-dispatch.yml.example) and [receiver example](repository-dispatch-receiver.yml.example) also describe an optional direct path. Leave it disabled when using signals. Direct delivery requires an approved environment, a destination-scoped credential and matching name, owner and numeric identity checks. The direct receiver validates a different sender identity from a polling receiver. A validation event performs no release or deployment.
 
 ## Projects V2
 
-The [project example](community-project-sync.yml.example) uses [community automation](../scripts/community-automation.mjs) on the trusted source branch. It never checks out a contributor branch. Both `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and `GTAVMM_ENABLE_PROJECT_SYNC` must be explicitly enabled. The template requires the exact project ID, status field ID and name, and distinct option IDs and names for the initial and completed states. The protected `project-sync` environment would require separate approval and a `GTAVMM_PROJECTS_TOKEN` scoped to the selected project.
+Native Projects workflows can add open issues from the selected repository, set new items to Todo, track linked PRs and set closed items to Done. A closing reference in a PR merged into the default branch closes the linked issue. Moving a card does not need to close the issue.
 
-The helper checks the current issue state and the live field options. A merged pull request qualifies only for linked, closed issues in this repository. Incomplete configuration leaves the sync disabled or blocked. No board or recipient has been selected by these examples.
+The [optional adapter](../workflows/community-project-sync.yml) also supports an explicit read-only check of an issue or a merged PR. Its write path requires both `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and `GTAVMM_ENABLE_PROJECT_SYNC`, a protected project credential, and exact project, field and option identifiers. It checks the live field choices and limits completion to linked closed issues from this repository. Leave the adapter disabled when native rules manage the board.
 
 ## Release asset verification tools
 
-The [publication template](publish-private-release-audit.yml.example) for the [release asset verifier](../../packages/release-asset-audit/README.md) is unregistered. It covers the verifier package and container image only. Publication requires separate registry and environment approvals. No release assets are published by these examples.
+The [historical publication example](publish-private-release-audit.yml.example) remains inactive. The [registered workflow](../workflows/publish-release-audit.yml) packages the [offline verifier](../../packages/release-asset-audit/README.md) independently from desktop builds. Manual runs default to a dry run. Keep registry writes restricted to the protected publisher environment.

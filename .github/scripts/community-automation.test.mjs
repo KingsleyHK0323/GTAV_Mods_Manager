@@ -4,14 +4,17 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import {
   buildAutomationTask,
+  configuredPathLabels,
   GitHubApiClient,
   discussionCommand,
   runDiscussionToIssue,
   runFirstContribution,
   runIssueIntake,
+  runPathLabels,
   runProjectSync,
-  runStaleSweep,
+  runStaleSweep as runScopedStaleSweep,
   staleWarningMarker,
+  trustedCommunityContext,
   welcomeMarker,
 } from './community-automation.mjs';
 
@@ -20,6 +23,9 @@ const bot = { login: 'github-actions[bot]', type: 'Bot' };
 const day = 24 * 60 * 60 * 1000;
 const iso = value => new Date(value).toISOString();
 const copy = value => structuredClone(value);
+const reporter = { id: 42, login: 'reporter', type: 'User' };
+const staleScope = { allowedIssues: [91, 92], minCreatedAt: '2025-01-01T00:00:00.000Z' };
+const runStaleSweep = (client, options) => runScopedStaleSweep(client, { ...staleScope, ...options });
 
 function bugIssue({ number = 17, body = '### App version and Windows version\n_No response_\n\n### Steps to reproduce\n_No response_\n\n### Expected and actual behavior\n_No response_', labels = [] } = {}) {
   return {
@@ -30,7 +36,9 @@ function bugIssue({ number = 17, body = '### App version and Windows version\n_N
     labels: copy(labels),
     assignees: [],
     milestone: null,
-    user: { id: 42, login: 'reporter', type: 'User' },
+    locked: false,
+    created_at: '2025-12-01T00:00:00.000Z',
+    user: reporter,
     updated_at: '2026-01-01T00:00:00.000Z',
   };
 }
@@ -81,6 +89,9 @@ function staleFixture({ now, warningAt, issueUpdatedAt = warningAt, timeline = [
     labels: [{ name: 'stale' }],
     assignees: [],
     milestone: null,
+    locked: false,
+    created_at: '2025-12-01T00:00:00.000Z',
+    user: reporter,
     updated_at: iso(issueUpdatedAt),
   };
   const fixture = {
@@ -133,54 +144,87 @@ const projectConfig = {
   doneOptionName: 'Done',
 };
 
+test('community execution requires the canonical repository, trusted branch and matching event', () => {
+  const env = { GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/Source_Code', GITHUB_EVENT_NAME: 'pull_request_target' };
+  const event = { repository: { full_name: repository } };
+  assert.equal(trustedCommunityContext('labels', env, event), true);
+  assert.equal(trustedCommunityContext('intake', env, event), false);
+  assert.equal(trustedCommunityContext('labels', { ...env, GITHUB_REF: 'refs/pull/2/merge' }, event), false);
+  assert.equal(trustedCommunityContext('labels', env, { repository: { full_name: 'other/repo' } }), false);
+});
+
+test('each community feature requires its own switch as well as the master switch', () => {
+  const env = { GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: 'issues', GTAVMM_ENABLE_COMMUNITY_AUTOMATION: 'true' };
+  for (const [feature, flag] of [
+    ['intake', 'GTAVMM_ENABLE_ISSUE_INTAKE'], ['welcome', 'GTAVMM_ENABLE_FIRST_CONTRIBUTION'],
+    ['labels', 'GTAVMM_ENABLE_PR_PATH_LABELS'], ['stale', 'GTAVMM_ENABLE_STALE_ACTIONS'],
+    ['discussion', 'GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES'],
+  ]) {
+    const settings = { ...env, GTAVMM_DISCUSSION_OWNER_ID: '157894869' };
+    assert.equal(buildAutomationTask(feature, { action: 'opened' }, settings).options.enabled, false);
+    settings[flag] = 'true';
+    assert.equal(buildAutomationTask(feature, { action: 'opened' }, settings).options.enabled, true);
+    settings.GTAVMM_ENABLE_COMMUNITY_AUTOMATION = 'false';
+    assert.equal(buildAutomationTask(feature, { action: 'opened' }, settings).options.enabled, false);
+  }
+});
+
 test('workflow environment is mapped to CLI feature inputs without shell interpolation', () => {
   const base = {
     GITHUB_REPOSITORY: repository,
     GITHUB_TOKEN: 'offline-fake',
-    GITHUB_EVENT_NAME: 'discussion_comment',
+    GITHUB_EVENT_NAME: 'issues',
     GTAVMM_ENABLE_COMMUNITY_AUTOMATION: 'true',
+    GTAVMM_ENABLE_ISSUE_INTAKE: 'true',
+    GTAVMM_ENABLE_FIRST_CONTRIBUTION: 'true',
+    GTAVMM_ENABLE_PR_PATH_LABELS: 'true',
   };
-  const issue = { number: 12, user: { id: 4, login: 'reporter', type: 'User' } };
-  const sender = { id: 4, login: 'reporter', type: 'User' };
-  assert.deepEqual(buildAutomationTask('intake', { issue }, base), {
+  const issue = { number: 12, user: { id: 42, login: 'reporter', type: 'User' } };
+  const sender = { id: 42, login: 'reporter', type: 'User' };
+  assert.deepEqual(buildAutomationTask('intake', { action: 'opened', issue, sender }, base), {
     feature: 'intake', repository,
-    options: { enabled: true, issueNumber: 12 },
+    options: { enabled: true, issueNumber: 12, eventType: 'issues', sender },
   });
-  assert.deepEqual(buildAutomationTask('welcome', { issue, sender }, base), {
+  assert.deepEqual(buildAutomationTask('welcome', { action: 'opened', issue, sender }, base), {
     feature: 'welcome', repository,
-    options: { enabled: true, issueNumber: 12, eventType: 'discussion_comment', sender, author: issue.user },
+    options: { enabled: true, issueNumber: 12, eventType: 'issues', sender, author: issue.user, intakeEnabled: true },
   });
   assert.deepEqual(buildAutomationTask('stale', {}, {
     ...base,
     GTAVMM_ENABLE_STALE_ACTIONS: 'true',
     GTAVMM_STALE_INACTIVE_DAYS: '75',
     GTAVMM_STALE_WARNING_DAYS: '35',
+    GTAVMM_STALE_ALLOWED_ISSUES: '91,92',
+    GTAVMM_STALE_MIN_CREATED_AT: staleScope.minCreatedAt,
   }), {
     feature: 'stale', repository,
-    options: { enabled: true, inactiveDays: 75, warningDays: 35 },
+    options: { enabled: true, inactiveDays: 75, warningDays: 35, ...staleScope },
   });
   const discussionEvent = {
     discussion: { number: 9 },
-    comment: { id: 123, node_id: 'DC_graphql_node', user: { login: 'maintainer' } },
+    action: 'created', sender,
+    comment: { id: 123, node_id: 'DC_graphql_node', user: sender },
   };
   const discussionTask = buildAutomationTask('discussion', discussionEvent, {
     ...base,
     GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES: 'true',
-    GTAVMM_MAINTAINER_CHECK_TOKEN: 'offline-permission-fake',
+    GITHUB_EVENT_NAME: 'discussion_comment',
+    GTAVMM_DISCUSSION_OWNER_ID: '42',
   });
   assert.deepEqual(discussionTask.options, {
     enabled: true,
     repository,
     discussionNumber: 9,
     discussionCommentNodeId: 'DC_graphql_node',
-    commentAuthor: 'maintainer',
+    commentAuthor: 'reporter', commentAuthorId: 42, sender, ownerId: 42,
+    eventType: 'discussion_comment', eventAction: 'created',
   });
   assert.equal(buildAutomationTask('discussion', {
     discussion: { number: 9 }, comment: { id: 123, user: { login: 'maintainer' } },
   }, {
     ...base,
     GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES: 'true',
-    GTAVMM_MAINTAINER_CHECK_TOKEN: 'offline-permission-fake',
+    GTAVMM_DISCUSSION_OWNER_ID: '42',
   }).options.discussionCommentNodeId, undefined);
   const projectEnv = {
     ...base,
@@ -224,15 +268,36 @@ test('all automation entry points stop before API reads while disabled', async (
 
 test('Issue intake adds a single reminder when needs-info is absent and becomes idempotent', async () => {
   const client = new IntakeFake(bugIssue(), ['bug']);
-  const first = await runIssueIntake(client, { enabled: true, issueNumber: 17 });
+  const first = await runIssueIntake(client, { enabled: true, issueNumber: 17, eventType: 'issues', sender: reporter });
   assert.deepEqual(first, { status: 'updated', writes: 2 });
   assert.deepEqual(client.issue.labels.map(item => item.name), ['bug']);
   assert.equal(client.comments.length, 1);
   assert.match(client.comments[0].body, /gtavmm-issue-form-reminder/);
   assert.doesNotMatch(client.comments[0].body, /gtavmm-needs-info-managed/);
-  const retry = await runIssueIntake(client, { enabled: true, issueNumber: 17 });
+  const retry = await runIssueIntake(client, { enabled: true, issueNumber: 17, eventType: 'issues', sender: reporter });
   assert.deepEqual(retry, { status: 'no-change', writes: 0 });
   assert.equal(client.comments.length, 1);
+});
+
+test('intake excludes bots and never removes a label last applied by a person', async () => {
+  const client = new IntakeFake(bugIssue(), ['bug', 'needs-info']);
+  assert.deepEqual(await runIssueIntake(client, {
+    enabled: true, issueNumber: 17, eventType: 'issues', sender: bot,
+  }), { status: 'invalid-event', writes: 0 });
+  client.issue.user = bot;
+  assert.deepEqual(await runIssueIntake(client, {
+    enabled: true, issueNumber: 17, eventType: 'issues', sender: reporter,
+  }), { status: 'not-open-human-issue', writes: 0 });
+  client.issue = bugIssue({
+    body: '### App version and Windows version\n1 / 11\n### Steps to reproduce\nOpen\n### Expected and actual behavior\nResult',
+    labels: ['needs-info', 'bug'],
+  });
+  client.comments = [{ id: 51, user: bot, body: '<!-- gtavmm-issue-form-reminder -->\n<!-- gtavmm-needs-info-managed -->\nPlease complete fields.' }];
+  client.listIssueTimeline = async () => [{
+    event: 'labeled', label: { name: 'needs-info' }, actor: reporter, created_at: '2026-01-02T00:00:00Z',
+  }];
+  await runIssueIntake(client, { enabled: true, issueNumber: 17, eventType: 'issues', sender: reporter });
+  assert.equal(client.writes.some(write => write[0] === 'remove-label'), false);
 });
 
 test('first contribution welcome uses one bot marker and avoids duplicate comments', async () => {
@@ -246,10 +311,41 @@ test('first contribution welcome uses one bot marker and avoids duplicate commen
     async createIssueComment(_number, body) { this.comments.push({ id: 2, user: bot, body }); },
   };
   const args = { enabled: true, issueNumber: 17, eventType: 'issues', sender: author, author };
+  assert.deepEqual(await runFirstContribution(client, { ...args, intakeEnabled: true }), { status: 'handled-by-intake', writes: 0 });
+  assert.deepEqual(await runFirstContribution(client, { ...args, sender: bot }), { status: 'invalid-or-nonhuman-event', writes: 0 });
   assert.deepEqual(await runFirstContribution(client, args), { status: 'welcomed', writes: 1 });
   assert.equal(client.comments[0].body.split(welcomeMarker).length, 2);
   assert.deepEqual(await runFirstContribution(client, args), { status: 'already-welcomed', writes: 0 });
   assert.equal(client.comments.length, 1);
+});
+
+test('path labels require the checked-in rules, existing labels and the current human PR', async () => {
+  const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
+  assert.deepEqual(configuredPathLabels(configText), ['rust', 'javascript', 'documentation', 'github_actions']);
+  assert.equal(configuredPathLabels(configText.replace('"rust":', '"new-label":')), null);
+  const sha = 'a'.repeat(40);
+  const pr = { number: 25, state: 'open', user: reporter, head: { sha }, base: { ref: 'Source_Code', sha },
+    changed_files: 2, labels: [] };
+  const options = { enabled: true, eventType: 'pull_request_target', configText,
+    event: { action: 'opened', sender: reporter, pull_request: copy(pr) } };
+  const client = {
+    pr: copy(pr), labels: ['rust', 'javascript', 'documentation', 'github_actions'], writes: [],
+    async getPullRequest() { return copy(this.pr); },
+    async listLabels() { return this.labels.map(name => ({ name })); },
+    async listPullRequestFiles() { return [{ filename: 'crates/core/src/lib.rs' }, { filename: 'README.md' }]; },
+    async addIssueLabel(_number, name) { this.writes.push(name); this.pr.labels.push({ name }); },
+  };
+  assert.deepEqual(await runPathLabels(client, options), { status: 'updated', writes: 2 });
+  assert.deepEqual(client.writes, ['rust', 'documentation']);
+  assert.deepEqual(await runPathLabels(client, options), { status: 'no-change', writes: 0 });
+  client.labels = ['rust', 'documentation', 'github_actions'];
+  assert.deepEqual(await runPathLabels(client, options), {
+    status: 'blocked-missing-path-labels', writes: 0, missingLabels: ['javascript'],
+  });
+  assert.equal((await runPathLabels(client, { ...options, event: { ...options.event, sender: bot } })).status, 'invalid-event');
+  client.labels.push('javascript');
+  client.pr.head.sha = 'b'.repeat(40);
+  assert.equal((await runPathLabels(client, options)).status, 'stale-pull-request');
 });
 
 test('stale actions stop when the repository has no pre-created stale label', async () => {
@@ -264,6 +360,32 @@ test('stale actions stop when the repository has no pre-created stale label', as
     status: 'blocked-missing-stale-label', writes: 0, issues: 0,
   });
   assert.equal(writes, 0);
+});
+
+test('stale actions require an explicit issue list and creation cutoff and skip protected or bot issues', async () => {
+  const now = Date.UTC(2026, 3, 1);
+  const client = staleFixture({ now, warningAt: now - 31 * day });
+  for (const scope of [{}, { allowedIssues: [91] }, { allowedIssues: [91, 91], minCreatedAt: staleScope.minCreatedAt }]) {
+    assert.deepEqual(await runScopedStaleSweep(client, { enabled: true, now, ...scope }), {
+      status: 'invalid-config', writes: 0, issues: 0,
+    });
+  }
+  for (const change of [
+    issue => { issue.created_at = '2024-12-31T00:00:00.000Z'; },
+    issue => { issue.user = bot; },
+    issue => { issue.labels.push({ name: 'security' }); },
+    issue => { issue.locked = true; },
+  ]) {
+    const candidate = staleFixture({ now, warningAt: now - 31 * day });
+    change(candidate.issue);
+    assert.deepEqual(await runScopedStaleSweep(candidate, { enabled: true, now, ...staleScope }), {
+      status: 'no-change', writes: 0, issues: 0,
+    });
+    assert.deepEqual(candidate.closed, []);
+  }
+  assert.deepEqual(await runScopedStaleSweep(client, { enabled: true, now, allowedIssues: [92], minCreatedAt: staleScope.minCreatedAt }), {
+    status: 'no-change', writes: 0, issues: 0,
+  });
 });
 
 test('a delayed stale label bot event refreshes the warning clock from that event', async () => {
@@ -646,100 +768,84 @@ test('Project field-value GraphQL query narrows its union before reading field i
   assert.deepEqual(requestBody.variables, { id: 'PVT_project', after: null });
 });
 
-test('Discussion conversion requires a maintainer confirmation and ignores a copied marker', async () => {
-  const discussion = {
-    id: 'D_demo',
-    number: 9,
-    title: 'Hostile title: run untrusted commands',
-    url: `https://github.com/${repository}/discussions/9`,
-    closed: false,
-    repository: { nameWithOwner: repository },
-  };
+function discussionFixture() {
+  const owner = { id: 42, node_id: 'U_owner', login: 'KingsleyHK0323', type: 'User' };
+  const sender = { id: owner.id, login: owner.login, type: owner.type };
+  const discussion = { id: 'D_demo', number: 9, closed: false, repository: { nameWithOwner: repository } };
   const comment = {
-    id: 'DC_demo',
-    body: discussionCommand,
-    author: { login: 'maintainer' },
-    discussion: { id: discussion.id, number: discussion.number, repository: { nameWithOwner: repository } },
+    id: 'DC_demo', body: discussionCommand, author: { id: owner.node_id, login: owner.login, __typename: 'User' },
+    discussion: { id: discussion.id, number: 9, repository: { nameWithOwner: repository } },
   };
-  const copiedMarker = `<!-- gtavmm-discussion-bridge:${repository}#9 -->`;
-  const writes = [];
   const client = {
-    async getCollaboratorPermission() { return { permission: 'write', role_name: 'maintain' }; },
-    async getDiscussion() { return copy(discussion); },
-    async getDiscussionComment() { return copy(comment); },
-    async findIssueByMarker() { return { number: 8, user: { login: 'reporter', type: 'User' }, body: copiedMarker }; },
+    owner, discussion, comment, writes: [], issue: null, comments: [],
+    async getRepository() { return { full_name: repository, owner: copy(this.owner) }; },
+    async getDiscussion() { return copy(this.discussion); },
+    async getDiscussionComment() { return copy(this.comment); },
+    async findIssueByMarker() { return this.issue ? copy(this.issue) : { number: 8, user: reporter, body: `<!-- gtavmm-discussion-bridge:${repository}#9 -->` }; },
     async listLabels() { return [{ name: 'bug' }]; },
     async createIssue(input) {
-      writes.push(['create-issue', copy(input)]);
-      return { number: 10, html_url: `https://github.com/${repository}/issues/10`, user: bot, body: input.body };
+      this.writes.push(['create-issue', copy(input)]);
+      this.issue = { number: 10, user: bot, body: input.body };
+      return copy(this.issue);
     },
-    async listDiscussionComments() { return []; },
-    async addDiscussionComment(id, body) { writes.push(['discussion-comment', id, body]); return { id: 'DC_link' }; },
+    async getIssue() { return copy(this.issue); },
+    async listDiscussionComments() { return copy(this.comments); },
+    async addDiscussionComment(id, body) {
+      this.writes.push(['discussion-comment', id, body]);
+      this.comments.push({ author: { login: BOT_LOGIN, __typename: 'Bot' }, body });
+      return { id: 'DC_link' };
+    },
   };
-  const result = await runDiscussionToIssue(client, {
-    enabled: true,
-    repository,
-    discussionNumber: 9,
-    discussionCommentNodeId: 'DC_demo',
-    commentAuthor: 'maintainer',
-  });
-  assert.deepEqual(result, { status: 'created-and-linked', writes: 2 });
-  assert.equal(writes[0][1].title, '[Confirmed bug from Discussion #9]');
-  assert.doesNotMatch(writes[0][1].title + writes[0][1].body, /Hostile title|untrusted commands/);
-  assert.match(writes[0][1].body, new RegExp(copiedMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.deepEqual(writes[0][1].labels, ['bug']);
-  assert.equal(writes[1][1], discussion.id);
-  assert.match(writes[1][2], /gtavmm-discussion-backlink:/);
+  const options = {
+    enabled: true, repository, discussionNumber: 9, discussionCommentNodeId: 'DC_demo',
+    commentAuthor: owner.login, commentAuthorId: owner.id, sender, ownerId: owner.id,
+    eventType: 'discussion_comment', eventAction: 'created',
+  };
+  return { client, options };
+}
+
+test('Discussion conversion binds the live owner and ignores copied markers and duplicate links', async () => {
+  const { client, options } = discussionFixture();
+  assert.deepEqual(await runDiscussionToIssue(client, options), { status: 'created-and-linked', writes: 2 });
+  assert.equal(client.writes[0][1].title, '[Confirmed bug from Discussion #9]');
+  assert.deepEqual(client.writes[0][1].labels, ['bug']);
+  assert.match(client.writes[1][2], /gtavmm-discussion-backlink:/);
+  assert.deepEqual(await runDiscussionToIssue(client, options), { status: 'already-linked', writes: 0 });
+  assert.equal(client.writes.length, 2);
 });
 
-test('Discussion conversion accepts only exact maintainer roles and exact command text', async t => {
-  const base = {
-    getCollaboratorPermission: async () => ({ permission: 'triage', role_name: 'maintainer' }),
-    getDiscussion: async () => { throw new Error('must not load discussion'); },
+test('Discussion conversion rejects bots, other users, changed owners, and edited commands', async () => {
+  for (const change of [
+    ({ options }) => { options.sender = { ...options.sender, type: 'Bot' }; },
+    ({ options }) => { options.commentAuthorId = 99; },
+    ({ options }) => { options.eventAction = 'edited'; },
+    ({ client }) => { client.owner.id = 99; },
+    ({ client }) => { client.comment.author.id = 'U_other'; },
+    ({ client }) => { client.comment.author.__typename = 'Bot'; },
+    ({ client }) => { client.comment.id = 'DC_other'; },
+    ({ client }) => { client.comment.body = `${discussionCommand} please`; },
+    ({ client }) => { client.discussion.closed = true; },
+  ]) {
+    const fixture = discussionFixture();
+    change(fixture);
+    const result = await runDiscussionToIssue(fixture.client, fixture.options);
+    assert.equal(result.writes, 0);
+    assert.deepEqual(fixture.client.writes, []);
+  }
+});
+
+test('Discussion conversion rechecks the owner before writing and requires the existing bug label', async () => {
+  const missing = discussionFixture();
+  missing.client.listLabels = async () => [];
+  assert.deepEqual(await runDiscussionToIssue(missing.client, missing.options), { status: 'blocked-missing-bug-label', writes: 0 });
+  const changed = discussionFixture();
+  let reads = 0;
+  changed.client.getRepository = async function () {
+    reads++;
+    return { full_name: repository, owner: { ...this.owner, id: reads === 1 ? this.owner.id : 99 } };
   };
-  await t.test('custom role name does not override repository permission', async () => {
-    const result = await runDiscussionToIssue(base, {
-      enabled: true, repository, discussionNumber: 9,
-      discussionCommentNodeId: 'DC_demo', commentAuthor: 'maintainer',
-    });
-    assert.deepEqual(result, { status: 'not-a-current-maintainer', writes: 0 });
-  });
-  await t.test('ordinary write, custom near-match, and inconsistent permission pairs are rejected', async () => {
-    for (const permission of [
-      { permission: 'write', role_name: 'write' },
-      { permission: 'write', role_name: 'maintainer' },
-      { permission: 'admin', role_name: 'write' },
-    ]) {
-      const client = { ...base, getCollaboratorPermission: async () => permission };
-      const result = await runDiscussionToIssue(client, {
-        enabled: true, repository, discussionNumber: 9,
-        discussionCommentNodeId: 'DC_demo', commentAuthor: 'maintainer',
-      });
-      assert.deepEqual(result, { status: 'not-a-current-maintainer', writes: 0 });
-    }
-  });
-  await t.test('command with extra prose is rejected', async () => {
-    for (const body of [`${discussionCommand} please`, ` ${discussionCommand}`, `${discussionCommand}\n`]) {
-      let issueCreates = 0;
-      const client = {
-        ...base,
-        getCollaboratorPermission: async () => ({ permission: 'admin', role_name: 'admin' }),
-        getDiscussion: async () => ({ id: 'D', number: 9, closed: false, repository: { nameWithOwner: repository } }),
-        getDiscussionComment: async () => ({
-          author: { login: 'maintainer' }, body,
-          discussion: { id: 'D', number: 9, repository: { nameWithOwner: repository } },
-        }),
-        findIssueByMarker: async () => null,
-        createIssue: async () => { issueCreates++; },
-      };
-      const result = await runDiscussionToIssue(client, {
-        enabled: true, repository, discussionNumber: 9,
-        discussionCommentNodeId: 'DC_demo', commentAuthor: 'maintainer',
-      });
-      assert.deepEqual(result, { status: 'confirmation-not-current', writes: 0 });
-      assert.equal(issueCreates, 0);
-    }
-  });
+  assert.deepEqual(await runDiscussionToIssue(changed.client, changed.options), { status: 'confirmation-not-current', writes: 0 });
+  assert.deepEqual(changed.client.writes, []);
 });
 
 test('issue marker search accepts only the exact Actions bot author and bot type', async () => {
@@ -764,7 +870,7 @@ test('issue marker search accepts only the exact Actions bot author and bot type
   }
 });
 
-test('collaborator permission reads use the separate read-only token', async () => {
+test('same-repository owner verification uses the workflow token without a separate credential', async () => {
   const previousFetch = globalThis.fetch;
   let authorization;
   globalThis.fetch = async (_url, options) => {
@@ -775,15 +881,12 @@ test('collaborator permission reads use the separate read-only token', async () 
     const client = new GitHubApiClient({
       repository: 'owner/repo',
       token: 'fake-workflow-write-token',
-      maintainerCheckToken: 'fake-permission-read-token',
     });
-    assert.deepEqual(await client.getCollaboratorPermission('maintainer'), {
-      permission: 'write', role_name: 'maintain',
-    });
+    await client.getRepository();
   } finally {
     globalThis.fetch = previousFetch;
   }
-  assert.equal(authorization, 'Bearer fake-permission-read-token');
+  assert.equal(authorization, 'Bearer fake-workflow-write-token');
 });
 
 test('the preserved issue intake compatibility contract matches the original helper tests', async () => {

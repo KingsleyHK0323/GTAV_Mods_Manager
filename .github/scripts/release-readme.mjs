@@ -15,6 +15,7 @@ export function renderLatestReleaseBlock(release, repository) {
   const repo = validateRepository(repository);
   if (!release || release.draft !== false || typeof release.tag_name !== 'string' ||
       !RELEASE_TAG.test(release.tag_name) || typeof release.published_at !== 'string' ||
+      (release.asset_count !== undefined && (!Number.isSafeInteger(release.asset_count) || release.asset_count < 0)) ||
       !Number.isFinite(Date.parse(release.published_at))) {
     throw new Error('Latest published release metadata is invalid.');
   }
@@ -25,6 +26,7 @@ export function renderLatestReleaseBlock(release, repository) {
     '',
     '- Version: [' + release.tag_name + '](' + href + ')',
     '- Published: ' + date,
+    ...(release.asset_count === undefined ? [] : ['- [Release assets](' + href + '): ' + release.asset_count]),
   ].join('\n');
 }
 

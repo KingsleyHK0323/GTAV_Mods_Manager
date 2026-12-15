@@ -1,5 +1,6 @@
-# OpenAI-Codex
-# Dormant validation-only template for a separately approved destination repository.
+# OpenAI-Codex_CICD
+# Optional direct-delivery example for a separately approved private repository.
+# Configure its exact full name and decimal ID in both receiver and allowlist variables.
 name: Validate a GTAV Mods Manager release notice
 on:
   repository_dispatch:
@@ -9,28 +10,40 @@ permissions:
 jobs:
   verify:
     if: >-
+      github.repository_owner_id == '157894869' && github.repository_owner == 'KingsleyHK0323' &&
       github.repository != 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      vars.RELEASE_DISPATCH_RECEIVER_ID != '' &&
+      github.repository_id == vars.RELEASE_DISPATCH_RECEIVER_ID &&
+      github.repository_id == vars.RELEASE_DISPATCH_ALLOWED_RECEIVER_ID &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.event.repository.private == true &&
       vars.RELEASE_DISPATCH_RECEIVE_ENABLED == 'true' &&
       vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY != '' &&
       github.repository == vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY &&
-      vars.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER != '' &&
-      vars.RELEASE_DISPATCH_ALLOWED_RECEIVERS != '' &&
-      vars.RELEASE_DISPATCH_SENDER_ID != '' &&
+      vars.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER == 'KingsleyHK0323' &&
+      github.repository == vars.RELEASE_DISPATCH_ALLOWED_RECEIVERS &&
+      vars.RELEASE_DISPATCH_SENDER_ID == '157894869' &&
+      github.event.sender.id == 157894869 &&
       github.event.sender.login == 'KingsleyHK0323'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          repository: KingsleyHK0323/GTAV_Mods_Manager
+          ref: ca2decb4f3e4cb1235d4d3ad92d9b4868272a719
+          sparse-checkout: /.github/scripts/release-dispatch/release-dispatch.mjs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
       - name: Check the event identity and payload without running release code
         env:
           RELEASE_DISPATCH_RECEIVE_ENABLED: ${{ vars.RELEASE_DISPATCH_RECEIVE_ENABLED }}
+          RELEASE_DISPATCH_RECEIVER_ID: ${{ vars.RELEASE_DISPATCH_RECEIVER_ID }}
+          RELEASE_DISPATCH_ALLOWED_RECEIVER_ID: ${{ vars.RELEASE_DISPATCH_ALLOWED_RECEIVER_ID }}
           RELEASE_DISPATCH_RECEIVER_REPOSITORY: ${{ vars.RELEASE_DISPATCH_RECEIVER_REPOSITORY }}
           RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER: ${{ vars.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER }}
           RELEASE_DISPATCH_ALLOWED_RECEIVERS: ${{ vars.RELEASE_DISPATCH_ALLOWED_RECEIVERS }}
@@ -44,7 +57,17 @@ jobs:
           const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'));
           if (env.RELEASE_DISPATCH_RECEIVE_ENABLED !== 'true' ||
               env.GITHUB_EVENT_NAME !== 'repository_dispatch' || event.action !== EVENT_TYPE ||
+              !Number.isSafeInteger(event.repository?.id) || event.repository.id <= 0 ||
+              String(event.repository.id) !== env.RELEASE_DISPATCH_RECEIVER_ID ||
+              env.GITHUB_REPOSITORY_ID !== env.RELEASE_DISPATCH_RECEIVER_ID ||
+              env.GITHUB_REPOSITORY_ID !== env.RELEASE_DISPATCH_ALLOWED_RECEIVER_ID ||
               env.GITHUB_REPOSITORY !== env.RELEASE_DISPATCH_RECEIVER_REPOSITORY ||
+              env.RELEASE_DISPATCH_ALLOWED_RECEIVERS !== env.GITHUB_REPOSITORY ||
+              env.RELEASE_DISPATCH_TRUSTED_RECEIVER_OWNER !== 'KingsleyHK0323' ||
+              env.GITHUB_REF !== 'refs/heads/main' || event.repository.id === 1261155644 ||
+              event.repository.default_branch !== 'main' || event.repository.private !== true ||
+              event.repository?.owner?.login !== 'KingsleyHK0323' ||
+              event.repository?.owner?.id !== 157894869 || event.sender?.id !== 157894869 ||
               event.repository?.full_name !== env.GITHUB_REPOSITORY ||
               event.sender?.login !== 'KingsleyHK0323' || !Number.isSafeInteger(event.sender?.id) ||
               event.sender.id <= 0 || String(event.sender.id) !== env.RELEASE_DISPATCH_SENDER_ID) {
