@@ -55,7 +55,7 @@ jobs:
       archive: ${{ steps.plan.outputs.archive }}
       npm_sha: ${{ steps.npm.outputs.sha }}
       ghcr_sha: ${{ steps.ghcr.outputs.sha }}
-      image_id: ${{ steps.ghcr.outputs.id }}
+      config_digest: ${{ steps.ghcr.outputs.config_digest }}
     steps:
       - name: Check out the event commit without persisted credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +83,7 @@ jobs:
           done
           cp LICENSE "$stage/LICENSE"
           cp "$src/review/publication.mjs" "$RUNNER_TEMP/archives/publication.mjs"
-          echo "72f177d3dc4c43601af9572ea4990844ab2461f6320777acd6a0053232a0ddd8  $RUNNER_TEMP/archives/publication.mjs" | sha256sum --check
+          echo "ea44b64fdc89612149f2701a67372a440577171451d6cd87bdb0f9b42f244473  $RUNNER_TEMP/archives/publication.mjs" | sha256sum --check
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
           import { publicationPlan, stagedManifest, verifyRemoteSource } from './packages/release-asset-audit/review/publication.mjs';
@@ -109,6 +109,12 @@ jobs:
           cd "$RUNNER_TEMP/archives"
           mv kingsleyhk0323-gtavmm-release-assets-*.tgz audit.tgz
           echo "sha=$(sha256sum audit.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const sri = 'sha512-' + createHash('sha512').update(readFileSync('audit.tgz')).digest('base64');
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'npm SHA-512 integrity = ' + sri + '\n');
+          NODE
       - name: Assemble a Linux image with a pinned Node.js base
         id: ghcr
         if: contains(fromJSON(steps.plan.outputs.targets), 'ghcr')
@@ -126,9 +132,17 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" \
             --tag "$image" "$RUNNER_TEMP/audit"
-          echo "id=$(docker image inspect --format '{{.Id}}' "$image")" >> "$GITHUB_OUTPUT"
           cd "$RUNNER_TEMP/archives"
           docker save --output audit.tar "$image"
+          # Bind both jobs to the raw config bytes for this exact linux/amd64 image.
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { savedImageIdentity } from './publication.mjs';
+          const env = process.env;
+          const saved = savedImageIdentity(env.VERSION, env.GITHUB_SHA);
+          appendFileSync(env.GITHUB_OUTPUT, 'config_digest=' + saved.configDigest + '\n');
+          appendFileSync(env.GITHUB_STEP_SUMMARY, 'Saved image config digest = ' + saved.configDigest + '\n');
+          NODE
           echo "sha=$(sha256sum audit.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Record package checksums
         env:
@@ -137,6 +151,7 @@ jobs:
           cd "$RUNNER_TEMP/archives"
           echo "Publication requested = $PUBLISH at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           sha256sum audit.* >> "$GITHUB_STEP_SUMMARY"
+
       - name: Transfer only approved outputs to the protected jobs
         if: steps.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -184,7 +199,7 @@ jobs:
           path: ${{ runner.temp }}/verified
       - name: Verify the publisher before granting it a token
         working-directory: ${{ runner.temp }}/verified
-        run: echo '72f177d3dc4c43601af9572ea4990844ab2461f6320777acd6a0053232a0ddd8  publication.mjs' | sha256sum --check
+        run: echo 'ea44b64fdc89612149f2701a67372a440577171451d6cd87bdb0f9b42f244473  publication.mjs' | sha256sum --check
       - name: Recheck the source, refuse conflicting versions and verify registry readback
         working-directory: ${{ runner.temp }}/verified
         env:
@@ -192,7 +207,7 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
           TARGET: ${{ matrix.target }}
           ARCHIVE_SHA256: ${{ matrix.target == 'npm' && needs.package.outputs.npm_sha || needs.package.outputs.ghcr_sha }}
-          IMAGE_ID: ${{ needs.package.outputs.image_id }}
+          CONFIG_DIGEST: ${{ needs.package.outputs.config_digest }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';

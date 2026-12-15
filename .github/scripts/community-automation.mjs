@@ -1,11 +1,12 @@
-// OpenAI-Codex
+// OpenAI-Codex, OpenAI-Codex_QA
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { inspectIssue, planIntake } from './issue-intake.mjs';
+import { inspectIssue, needsInfoManagedMarker, planIntake, reminderMarker } from './issue-intake.mjs';
 
 export const welcomeMarker = '<!-- gtavmm-first-contribution -->';
 export const staleWarningMarker = '<!-- gtavmm-stale-warning:v1 -->';
 export const discussionCommand = '!gtavmm create-issue bug';
+const acceptancePrefix = '[Acceptance only]';
 
 const BOT_LOGIN = 'github-actions[bot]';
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -191,15 +192,36 @@ function recentUnreviewedActivity(events, comments, cutoff, warning) {
   return { blocked, latestAt };
 }
 
-function lastLabelChangeOwnedByBot(events, label) {
-  if (!Array.isArray(events)) return false;
-  const changes = events.filter(event => ['labeled', 'unlabeled'].includes(event?.event) &&
-    event.label?.name?.toLowerCase() === label.toLowerCase());
-  if (!changes.length || changes.some(event => timestamp(event.created_at) === null)) return false;
-  const latestAt = Math.max(...changes.map(event => timestamp(event.created_at)));
-  const latest = changes.filter(event => timestamp(event.created_at) === latestAt);
-  return latest.length === 1 && latest[0].event === 'labeled' &&
-    latest[0].actor?.login === BOT_LOGIN && latest[0].actor?.type === 'Bot';
+// A reminder records intent. Only an unambiguous timeline can prove label ownership.
+function needsInfoHistory(events) {
+  if (!Array.isArray(events)) return null;
+  const mutations = events.filter(event => ['labeled', 'unlabeled'].includes(event?.event));
+  if (mutations.some(event => typeof event.label?.name !== 'string' || !event.label.name)) return null;
+  const changes = mutations.filter(event => event.label.name.toLowerCase() === 'needs-info');
+  if (!changes.length) return { state: 'new' };
+  if (changes.some(event => timestamp(event.created_at) === null)) return null;
+  changes.sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
+  const botChange = (index, type) => {
+    const entry = changes[index];
+    return entry?.event === type && entry.actor?.login === BOT_LOGIN && entry.actor.type === 'Bot' && entry.actor.id === 41898282 &&
+      timestamp(entry.created_at) !== timestamp(changes[index + 1]?.created_at);
+  };
+  if (botChange(0, 'labeled')) return { state: 'added', addedAt: timestamp(changes[0].created_at) };
+  if (botChange(0, 'unlabeled') && botChange(1, 'labeled')) {
+    return { state: 'removed', addedAt: timestamp(changes[1].created_at), removedAt: timestamp(changes[0].created_at) };
+  }
+  return null;
+}
+
+function managedReminder(comment) {
+  return ownedBotComment(comment, reminderMarker) && comment.body.split(/\r?\n/).includes(needsInfoManagedMarker);
+}
+
+function verifiedNeedsInfoChange(history, reminder, expected) {
+  const created = timestamp(reminder?.created_at);
+  const updated = timestamp(reminder?.updated_at ?? reminder?.created_at);
+  return managedReminder(reminder) && created !== null && updated !== null && history?.state === expected &&
+    history.addedAt >= created && (expected === 'added' || history.removedAt >= updated);
 }
 
 export async function runIssueIntake(client, { enabled, issueNumber, eventType, sender }) {
@@ -215,17 +237,25 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
   if (!plan) return { status: 'no-change', writes: 0 };
 
   let writes = 0;
+  const pendingEvidence = () => ({ status: 'pending-needs-info-evidence', writes });
+  const history = async () => needsInfoHistory(await client.listIssueTimeline(issueNumber));
+  const original = comments.find(comment => ownedBotComment(comment, reminderMarker));
+  const canAdd = async () => {
+    const evidence = await history();
+    return managedReminder(original) ? verifiedNeedsInfoChange(evidence, original, 'removed')
+      : ['new', 'removed'].includes(evidence?.state);
+  };
   for (const label of plan.labelsToRemove) {
     const [latest, latestComments, latestLabels] = await Promise.all([
       client.getIssue(issueNumber), client.listIssueComments(issueNumber), client.listLabels(),
     ]);
     const latestPlan = planIntake(latest, latestComments, latestLabels);
-    const timeline = await client.listIssueTimeline(issueNumber);
-    if (stillEligible(latest) && lastLabelChangeOwnedByBot(timeline, label) && latestPlan?.labelsToRemove.includes(label) &&
-        labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
-      await client.removeIssueLabel(issueNumber, label);
-      writes++;
-    }
+    const reminder = latestComments.find(comment => comment.id === latestPlan?.reminder?.id);
+    if (!stillEligible(latest) || !latestPlan?.labelsToRemove.includes(label) ||
+        !labelNames(latest.labels).has(label.toLowerCase()) || !labelNames(latestLabels).has(label.toLowerCase()) ||
+        !verifiedNeedsInfoChange(await history(), reminder, 'added')) return pendingEvidence();
+    await client.removeIssueLabel(issueNumber, label);
+    writes++;
   }
 
   if (plan.reminder) {
@@ -236,10 +266,19 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
       const currentPlan = planIntake(latest, latestComments, latestLabels);
       if (currentPlan?.reminder) {
         const { id, body } = currentPlan.reminder;
+        const previous = latestComments.find(comment => comment.id === id);
+        if (currentPlan.labelsToAdd.includes('needs-info') && !await canAdd()) return pendingEvidence();
+        if (previous && !inspectIssue(latest.title, latest.body)?.missing.length) {
+          if (labelNames(latest.labels).has('needs-info')) return pendingEvidence();
+          const evidence = await history();
+          const canResolve = managedReminder(previous) ? verifiedNeedsInfoChange(evidence, previous, 'removed')
+            : ['new', 'removed'].includes(evidence?.state);
+          if (!canResolve) return pendingEvidence();
+        }
         if (id === null) {
           await client.createIssueComment(issueNumber, body);
           writes++;
-        } else if (currentPlan.reminder.body !== latestComments.find(comment => comment.id === id)?.body) {
+        } else if (body !== previous?.body) {
           await client.updateIssueComment(id, body);
           writes++;
         }
@@ -254,6 +293,7 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
     const latestPlan = planIntake(latest, latestComments, latestLabels);
     if (stillEligible(latest) && latestPlan?.labelsToAdd.includes(label) &&
         !labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
+      if (label === 'needs-info' && !await canAdd()) return pendingEvidence();
       await client.addIssueLabel(issueNumber, label);
       writes++;
     }
@@ -675,6 +715,8 @@ export async function runDiscussionToIssue(client, {
   enabled,
   repository,
   discussionNumber,
+  discussionTitle,
+  discussionAuthorId,
   discussionCommentNodeId,
   commentAuthor,
   commentAuthorId,
@@ -685,12 +727,14 @@ export async function runDiscussionToIssue(client, {
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   if (!REPO_PATTERN.test(repository ?? '') || !positiveInteger(discussionNumber) ||
+      typeof discussionTitle !== 'string' || !discussionTitle.trim() ||
       eventType !== 'discussion_comment' || eventAction !== 'created' ||
       typeof discussionCommentNodeId !== 'string' || !discussionCommentNodeId ||
       !positiveInteger(ownerId) || commentAuthorId !== ownerId || !humanActor(sender) || sender.id !== ownerId ||
       sender.login !== commentAuthor) return { status: 'invalid-or-unapproved-event', writes: 0 };
 
-  // Bind approval to the current repository owner and the live comment, using the repository token.
+  const acceptance = discussionTitle.startsWith(acceptancePrefix);
+  // Bind approval to the current owner, the live command and the fixture's original identity.
   const verifyConfirmation = async () => {
     const [repo, discussion, comment] = await Promise.all([
       client.getRepository(), client.getDiscussion(discussionNumber), client.getDiscussionComment(discussionCommentNodeId),
@@ -700,6 +744,10 @@ export async function runDiscussionToIssue(client, {
         owner.id !== ownerId || !owner.node_id || owner.login?.toLowerCase() !== repository.split('/')[0].toLowerCase() ||
         owner.login.toLowerCase() !== commentAuthor.toLowerCase() || !discussion || discussion.number !== discussionNumber ||
         discussion.closed !== false || discussion.repository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase() ||
+        typeof discussion.title !== 'string' || discussion.title.startsWith(acceptancePrefix) !== acceptance ||
+        (acceptance && (discussion.title !== discussionTitle || discussionAuthorId !== ownerId ||
+          discussion.author?.__typename !== 'User' || discussion.author.id !== owner.node_id ||
+          discussion.author.login?.toLowerCase() !== owner.login.toLowerCase())) ||
         !validDiscussionComment(comment, { commentId: discussionCommentNodeId, discussionId: discussion.id,
           repository, number: discussionNumber, owner })) return null;
     return discussion;
@@ -708,6 +756,15 @@ export async function runDiscussionToIssue(client, {
   if (!discussion) return { status: 'confirmation-not-current', writes: 0 };
 
   const marker = discussionIssueMarker(repository, discussionNumber);
+  const title = acceptance ? `${acceptancePrefix} Community bridge from Discussion #${discussionNumber}`
+    : `[Confirmed bug from Discussion #${discussionNumber}]`;
+  const introduction = acceptance
+    ? 'Owner-authorized community automation acceptance only. This is not a confirmed product defect.'
+    : 'A maintainer confirmed this report as a bug.';
+  const body = `${introduction}\n\nOriginal Discussion: https://github.com/${repository}/discussions/${discussionNumber}\n\n${marker}`;
+  const matchesMode = candidate => acceptance
+    ? candidate.title === title && candidate.body?.replaceAll('\r\n', '\n') === body
+    : !candidate.title?.startsWith(acceptancePrefix);
   let issue = await client.findIssueByMarker(marker);
   if (!ownedBridgeIssue(issue, marker)) issue = null;
   if (!issue) {
@@ -722,15 +779,14 @@ export async function runDiscussionToIssue(client, {
     if (!labelNames(latestLabels).has('bug')) return { status: 'blocked-missing-bug-label', writes: 0 };
     issue = ownedBridgeIssue(duplicate, marker) ? duplicate : null;
     if (!issue) {
-      const title = `[Confirmed bug from Discussion #${discussionNumber}]`;
-      const body = `A maintainer confirmed this report as a bug.\n\nOriginal Discussion: https://github.com/${repository}/discussions/${discussionNumber}\n\n${marker}`;
-      issue = await client.createIssue({ title, body, labels: ['bug'] });
+      issue = await client.createIssue({ title, body, labels: acceptance ? [] : ['bug'] });
       if (!issue || !positiveInteger(issue.number)) throw new Error('GitHub did not return the created issue.');
       issue.createdByBridge = true;
     }
   }
 
   if (!positiveInteger(issue.number)) return { status: 'existing-issue-invalid', writes: 0 };
+  if (!matchesMode(issue)) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
   const backlink = discussionBacklinkMarker(repository, discussionNumber);
   let comments = await client.listDiscussionComments(discussion.id);
   const ownsBacklink = item => item.author?.login === BOT_LOGIN && item.author?.__typename === 'Bot' &&
@@ -745,10 +801,13 @@ export async function runDiscussionToIssue(client, {
     client.getIssue(issue.number),
   ]);
   if (!latestDiscussion || latestDiscussion.id !== discussion.id || !ownedBridgeIssue(latestIssue, marker) ||
-      latestIssue.number !== issue.number) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
+      latestIssue.number !== issue.number || !matchesMode(latestIssue)) {
+    return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
+  }
   if (!latestComments.some(ownsBacklink)) {
+    const message = acceptance ? 'An acceptance-only tracking Issue was created' : 'A tracking Issue was created';
     const response = await client.addDiscussionComment(discussion.id,
-      `A tracking Issue was created: https://github.com/${repository}/issues/${issue.number}\n${backlink}`);
+      `${message}: https://github.com/${repository}/issues/${issue.number}\n${backlink}`);
     if (!response) throw new Error('GitHub did not confirm the Discussion backlink.');
     return { status: 'created-and-linked', writes: issue.createdByBridge ? 2 : 1 };
   }
@@ -859,7 +918,9 @@ export class GitHubApiClient {
   async getDiscussion(number) {
     const query = `query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
-        discussion(number: $number) { id number title url closed repository { nameWithOwner } }
+        discussion(number: $number) { id number title url closed repository { nameWithOwner }
+          author { login __typename ... on User { id } }
+        }
       }
     }`;
     return (await this.graphql(query, { owner: this.owner, name: this.name, number }))
@@ -1133,6 +1194,8 @@ export function buildAutomationTask(feature, event, env) {
         enabled: enabled && env.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES === 'true' && Boolean(parseOwnerId(env.GTAVMM_DISCUSSION_OWNER_ID)),
         repository,
         discussionNumber: event.discussion?.number,
+        discussionTitle: event.discussion?.title,
+        discussionAuthorId: event.discussion?.user?.id,
         discussionCommentNodeId: event.comment?.node_id,
         commentAuthor: event.comment?.user?.login,
         commentAuthorId: event.comment?.user?.id,

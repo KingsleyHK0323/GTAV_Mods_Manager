@@ -305,16 +305,21 @@ Pull-request validation runs read-only checks on Ubuntu, Windows and macOS with 
 The locked dependency refresh includes `zip` 9.9.0 and `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, and Tauri npm API 2.13.0, CLI 2.13.1, dialog 2.9.0 and opener 2.7.3. The lock also updates `glib` 0.22.11, `rustls` 0.23.49 and `cookie` 0.18.4. Mod-package ZIP imports reject malformed UTF-8 names when the archive declares UTF-8 and retain support for unflagged legacy CP437 names. <!-- OpenAI-Codex -->
 
 #### Review and maintenance
+<!-- OpenAI-Codex_Wiki & Documentation Writer -->
 
 [CODEOWNERS](.github/CODEOWNERS) routes source, package and automation changes to the repository owner. GitHub uses the version on the base branch. Authors cannot approve their own changes. Pull-request analysis stays read-only. `GTAVMM_ENABLE_SOURCE_CODEQL` enables upload of JavaScript/TypeScript, Rust and Actions findings on protected `Source_Code` pushes, a weekly schedule and manual runs.
 
-The [maintenance workflow](.github/workflows/source-maintenance-writeback.yml) checks Rust formatting and the README release block on each `Source_Code` push, daily at 04:23 UTC and on request. It ignores drafts and counts uploaded release assets. With `GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK` enabled, a fresh checkout must reproduce the preview hash before the bot can create a separate review branch. The job verifies the base, parent and tree and links to the comparison. A reviewer opens the PR. The bot has read-only PR access and never pushes to the protected branch.
+The [maintenance workflow](.github/workflows/source-maintenance-writeback.yml) checks Rust formatting and the README release block on each `Source_Code` push, daily at 04:23 UTC and on request. It ignores draft releases and counts uploaded release assets. With `GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK` enabled, a fresh checkout must reproduce the preview hash before the bot can create a separate review branch. An open PR for the same maintenance task blocks a duplicate branch, even after `Source_Code` advances. The job verifies the base, parent and tree before linking to a new branch. The repository owner opens the PR. The bot has read-only PR access and never pushes to the protected branch.
 
-The [Wiki publisher](.github/workflows/wiki-api-docs-sync.yml) uses the `wiki-sync-approval` environment and `GTAVMM_ENABLE_APPROVED_WIKI_SYNC`. Relevant pushes and manual runs regenerate only the marked `API-Reference.md` page from the protected tip. A conflicting Wiki push or a handwritten page stops the update.
+The [Wiki publisher](.github/workflows/wiki-api-docs-sync.yml) uses the `wiki-sync-approval` environment and `GTAVMM_ENABLE_APPROVED_WIKI_SYNC`. Relevant pushes and manual runs regenerate only the marked `API-Reference.md` page from the protected tip. The generator escapes backslashes and pipes in table cells, strips trailing whitespace and ends the page with one newline. The publisher rejects unexpected whitespace, conflicting pushes and handwritten pages.
 
 #### Community and dependency checks
 
-Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. The bridge checks the owner ID and the exact confirmation `!gtavmm create-issue bug`. Privileged handlers use trusted base-branch scripts and never execute a contributor checkout. Intake uses `needs-info` to track missing fields. The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token.
+Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. Privileged handlers use trusted base-branch scripts and never execute a contributor checkout. The bot flags missing fields with `needs-info` and checks the issue timeline before removing its label. If it cannot verify the label history, it leaves the reminder in place.
+
+The repository owner can confirm a bug by commenting `!gtavmm create-issue bug` on a Discussion. For an acceptance check, the owner opens a Discussion with a title starting with `[Acceptance only]` and posts the same command. The linked test issue carries that prefix and no `bug` label.
+
+The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token.
 
 Stale processing requires `GTAVMM_ENABLE_STALE_ACTIONS`, an explicit list of eligible issue numbers and a creation cutoff. The defaults are 60 inactive days and 30 days after a warning. The `keep-open` label excludes an issue. The separate owner-only acceptance check uses a named test issue, synthetic history and a simulated clock. It cannot shorten the production time limits.
 
@@ -324,7 +329,7 @@ Dependabot checks Cargo, npm and Actions weekly. `GTAVMM_ENABLE_DEPENDABOT_AUTO_
 
 Stable release drafts include a paginated commit and merged-PR title list alongside the Windows installers, checksums and GitHub notes. The owner can use [Acceptance review draft](.github/workflows/review-draft.yml) with `GTAVMM_ENABLE_REVIEW_DRAFT` and the exact protected commit to verify the unsigned three-platform files, titles and checksums in an unpublished draft. The workflow neither pushes a tag nor publishes the desktop application.
 
-The [release asset verifier](packages/release-asset-audit/README.md) has its own npm package and GHCR image. Its [publisher](.github/workflows/publish-release-audit.yml) defaults to a dry run. A protected write verifies the source revision, package identity and registry readback. [Release signals and optional integrations](.github/examples/README.md) are separate from package publication.
+The [release asset verifier](packages/release-asset-audit/README.md) has its own npm package and GHCR image. Its [publisher](.github/workflows/publish-release-audit.yml) defaults to a dry run. Protected jobs verify the source revision, npm archive integrity and GHCR image configuration for the selected destinations. [Release signals and optional integrations](.github/examples/README.md) are separate from package publication.
 
 <!-- gtavmm-latest-release:start -->
 ### Latest published release

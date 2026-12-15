@@ -9,7 +9,7 @@ import {
   buildReleaseAssetManifest, compareReleaseAssets, executeCli, validateManifest,
 } from '../../packages/release-asset-audit/lib/release-assets.mjs';
 import {
-  checkSource, inspectGhcr, inspectNpm, publicationPlan, publishArtifact, publishOnce, stagedManifest,
+  checkSource, inspectGhcr, inspectNpm, publicationPlan, publishArtifact, publishOnce, savedImageIdentity, stagedManifest,
 } from '../../packages/release-asset-audit/review/publication.mjs';
 
 const files = ['mac.dmg', 'linux.AppImage', 'linux.deb', 'linux.rpm', 'program.tar.gz', 'app.exe', 'win.msi'];
@@ -192,10 +192,14 @@ test('a registry write occurs once only after source revalidation and successful
   assert.deepEqual(calls.splice(0), ['inspect']);
   await assert.rejects(probe(['mismatch']), /already exists/);
   assert.deepEqual(calls.splice(0), ['inspect']);
-  assert.equal(await probe([null, null, 'expected']), 'published and verified');
-  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'write', 'inspect', 'inspect']);
-  await assert.rejects(probe([null, 'different']), /readback/);
-  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'write', 'inspect']);
+  assert.equal(await probe([null, 'expected']), 'existing version verified');
+  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'inspect']);
+  await assert.rejects(probe([null, 'different']), /already exists/);
+  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'inspect']);
+  assert.equal(await probe([null, null, null, 'expected']), 'published and verified');
+  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'inspect', 'write', 'inspect', 'inspect']);
+  await assert.rejects(probe([null, null, 'different']), /readback/);
+  assert.deepEqual(calls.splice(0), ['inspect', 'source', 'inspect', 'write', 'inspect']);
   await assert.rejects(probe([]), /not visible/);
   assert.equal(calls.splice(0).filter(x => x === 'write').length, 1);
   await assert.rejects(publishOnce({ expected: 'expected', inspect: () => null,
@@ -209,7 +213,13 @@ test('GitHub Packages checks package identity, digest, absence and registry orig
   const integrity = 'sha512-' + createHash('sha512').update(blob).digest('base64');
   const meta = dist => Response.json({ name, versions: { [version]: { name, version, dist } } });
   const inspect = request => inspectNpm(version, 'fixture', request);
-  assert.equal(await inspect(() => meta({ integrity })), integrity);
+  assert.equal(await inspect((url, auth) => {
+    assert.equal(url, 'https://npm.pkg.github.com/@kingsleyhk0323%2fgtavmm-release-assets');
+    assert.equal(auth, 'Bearer fixture');
+    return meta({ integrity });
+  }), integrity);
+  await assert.rejects(inspect(() => meta({ integrity: 'sha512-invalid', tarball: 'https://npm.pkg.github.com/download/fixture' })),
+    /SHA-512 integrity/);
   assert.equal(await inspect(() => Response.json({ name, versions: {} })), null);
   assert.equal(await inspect(() => new Response(null, { status: 404 })), null);
   await assert.rejects(inspect(() => new Response(null, { status: 403 })), /unavailable/);
@@ -220,19 +230,130 @@ test('GitHub Packages checks package identity, digest, absence and registry orig
   assert.equal(calls, 2);
 });
 
-test('GHCR distinguishes an absent image from unauthorized access and verifies the manifest digest offline', async () => {
-  const config = 'sha256:' + 'a'.repeat(64);
-  const body = JSON.stringify({ schemaVersion: 2, config: { digest: config }, layers: [] });
-  const sum = 'sha256:' + createHash('sha256').update(body).digest('hex');
-  const inspect = response => inspectGhcr('1.0.0', 'fixture', 'reviewer', url =>
-    url.startsWith('https://ghcr.io/token?') ? Response.json({ token: 'sample' }) : response);
-  assert.equal(await inspect(new Response(body, { headers: { 'docker-content-digest': sum } })), config);
-  const missing = code => Response.json({ errors: [{ code }] }, { status: 404 });
-  assert.equal(await inspect(missing('MANIFEST_UNKNOWN')), null);
-  assert.equal(await inspect(missing('NAME_UNKNOWN')), null);
-  await assert.rejects(inspect(missing('UNAUTHORIZED')), /Ambiguous/);
-  await assert.rejects(inspect(new Response(null, { status: 403 })), /Cannot check/);
-  await assert.rejects(inspect(new Response(body, { headers: { 'docker-content-digest': config } })), /manifest/);
+const bytes = value => Buffer.from(JSON.stringify(value));
+const imageDigest = value => 'sha256:' + createHash('sha256').update(value).digest('hex');
+const blobPath = digest => 'blobs/sha256/' + digest.slice(7);
+const imageType = 'application/vnd.oci.image.manifest.v1+json';
+const indexType = 'application/vnd.oci.image.index.v1+json';
+const image = 'ghcr.io/kingsleyhk0323/gtavmm-release-assets:1.0.0';
+
+function savedFixture({ legacy = false, change = () => {} } = {}) {
+  const config = {
+    os: 'linux', architecture: 'amd64',
+    config: {
+      User: 'node', Entrypoint: ['node', '/opt/gtavmm-release-assets/bin/gtavmm-release-assets.mjs'],
+      Labels: {
+        'org.opencontainers.image.source': 'https://github.com/' + manual.GITHUB_REPOSITORY,
+        'org.opencontainers.image.version': '1.0.0', 'org.opencontainers.image.revision': commit,
+      },
+    },
+    rootfs: { type: 'layers', diff_ids: [imageDigest(blob)] },
+  };
+  change(config);
+  const raw = Buffer.from(JSON.stringify(config, null, 2) + '\n');
+  const configDigest = imageDigest(raw);
+  const configPath = legacy ? configDigest.slice(7) + '.json' : blobPath(configDigest);
+  const layerPath = legacy ? digest + '/layer.tar' : blobPath(imageDigest(blob));
+  const manifest = {
+    schemaVersion: 2, mediaType: imageType,
+    config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: configDigest, size: raw.length },
+    layers: [{ mediaType: 'application/vnd.oci.image.layer.v1.tar+gzip', digest: imageDigest(blob), size: blob.length }],
+  };
+  const manifestDigest = imageDigest(bytes(manifest));
+  const index = { schemaVersion: 2, manifests: [
+    { mediaType: imageType, digest: manifestDigest, size: bytes(manifest).length,
+      platform: { os: 'linux', architecture: 'amd64' } },
+  ] };
+  const saved = [{ RepoTags: [image], Config: configPath, Layers: [layerPath] }];
+  const entries = new Map([['manifest.json', bytes(saved)], [configPath, raw], [layerPath, blob]]);
+  if (!legacy) {
+    entries.set('index.json', bytes(index));
+    entries.set(blobPath(manifestDigest), bytes(manifest));
+  }
+  const reader = key => key === undefined ? Buffer.from([...entries.keys()].join('\n') + '\n') : entries.get(key);
+  const inspect = () => savedImageIdentity('1.0.0', commit, reader);
+  return { inspect, reader, entries, saved, index, manifest, configPath, configDigest, manifestDigest, raw };
+}
+
+test('Docker save inspection hashes the exact selected Linux config bytes, never the manifest or index', () => {
+  for (const legacy of [true, false]) {
+    const f = savedFixture({ legacy });
+    assert.notEqual(f.configDigest, f.manifestDigest);
+    assert.notEqual(f.configDigest, imageDigest(bytes(f.index)));
+    assert.notEqual(f.configDigest, imageDigest(bytes(JSON.parse(f.raw))));
+    assert.deepEqual(f.inspect(), { image, configDigest: f.configDigest, configSize: f.raw.length, layerCount: 1 });
+  }
+  const f = savedFixture();
+  const nested = bytes({ ...f.index, mediaType: indexType });
+  const ref = { mediaType: indexType, digest: imageDigest(nested), size: nested.length };
+  f.entries.set(blobPath(ref.digest), nested);
+  f.entries.set('index.json', bytes({ schemaVersion: 2, manifests: [ref] }));
+  assert.equal(f.inspect().configDigest, f.configDigest);
+});
+
+test('ambiguous, damaged and unrelated saved images are never eligible for publication', () => {
+  for (const change of [
+    f => f.entries.set('manifest.json', bytes([...f.saved, ...f.saved])),
+    f => f.entries.set('manifest.json', bytes([{ ...f.saved[0], RepoTags: [image, 'extra'] }])),
+    f => f.entries.set('manifest.json', bytes([{ ...f.saved[0], Config: '../config.json' }])),
+    f => f.entries.set('manifest.json', bytes([{ ...f.saved[0], Layers: [] }])),
+    f => f.entries.set('index.json', bytes({ schemaVersion: 2, manifests: [...f.index.manifests, ...f.index.manifests] })),
+    f => f.entries.set(blobPath(f.manifestDigest), Buffer.from('wrong digest')),
+    f => f.entries.set(f.configPath, Buffer.from('tampered config')),
+    f => f.entries.delete(f.configPath),
+    f => f.entries.set('other-package.json', Buffer.from('unexpected')),
+  ]) {
+    const f = savedFixture();
+    change(f);
+    assert.throws(f.inspect);
+  }
+  const f = savedFixture();
+  const duplicate = key => key === undefined ? Buffer.from(f.reader() + 'manifest.json\n') : f.reader(key);
+  assert.throws(() => savedImageIdentity('1.0.0', commit, duplicate), /Duplicate/);
+  assert.throws(() => savedImageIdentity('1.0.1', commit, f.reader), /tag/);
+  assert.throws(() => savedImageIdentity('1.0.0', 'f'.repeat(40), f.reader), /source/);
+  for (const change of [
+    c => { c.os = 'windows'; }, c => { c.architecture = 'arm64'; }, c => { c.config.User = 'root'; },
+    c => { c.config.Entrypoint = ['node', 'another.mjs']; }, c => { c.rootfs.diff_ids = []; },
+    c => { c.config.Labels['org.opencontainers.image.source'] = 'https://example.invalid'; },
+  ]) assert.throws(savedFixture({ change }).inspect, /platform, source/);
+});
+
+test('GHCR verifies registry bytes and reports the manifest digest separately from its config digest', async () => {
+  const f = savedFixture();
+  const inspect = response => inspectGhcr('1.0.0', 'fixture', 'reviewer', (url, auth, accept) => {
+    if (url.startsWith('https://ghcr.io/token?')) {
+      assert.equal(auth, 'Basic ' + Buffer.from('reviewer:fixture').toString('base64'));
+      assert.match(url, /gtavmm-release-assets:pull$/);
+      return Response.json({ token: 'sample' });
+    }
+    assert.equal(auth, 'Bearer sample');
+    assert.equal(url, 'https://ghcr.io/v2/kingsleyhk0323/gtavmm-release-assets/manifests/1.0.0');
+    assert.ok(accept.includes(imageType));
+    return response;
+  });
+  const response = (value, digest = imageDigest(bytes(value))) =>
+    new Response(bytes(value), { headers: { 'docker-content-digest': digest } });
+  assert.deepEqual(await inspect(response(f.manifest)), {
+    configDigest: f.configDigest, manifestDigest: f.manifestDigest, configSize: f.raw.length, layerCount: 1,
+  });
+  await assert.rejects(inspect(response(f.manifest, f.configDigest)), /manifest/);
+  await assert.rejects(inspect(response(f.index)), /manifest/);
+  await assert.rejects(inspect(response({ ...f.manifest, layers: [] })), /manifest/);
+  await assert.rejects(inspect(response({ ...f.manifest, layers: [{ ...f.manifest.layers[0], urls: ['untrusted'] }] })), /manifest/);
+});
+
+test('GHCR permits only explicit registry absence on 404 and rejects authorization, transport and malformed errors', async () => {
+  const error = (code, status = 404) => Response.json({ errors: [{ code }] }, { status });
+  for (const atGrant of [true, false]) {
+    const inspect = result => inspectGhcr('1.0.0', 'fixture', 'reviewer', url =>
+      !atGrant && url.startsWith('https://ghcr.io/token?') ? Response.json({ token: 'sample' }) : result);
+    for (const code of ['NAME_UNKNOWN', 'MANIFEST_UNKNOWN']) assert.equal(await inspect(error(code)), null);
+    for (const response of [error('UNAUTHORIZED'), error('DENIED'), error('NAME_UNKNOWN', 401),
+      error('NAME_UNKNOWN', 403), error('NAME_UNKNOWN', 429), error('NAME_UNKNOWN', 500),
+      Response.json({ errors: [{ code: 'NAME_UNKNOWN' }, { code: 'DENIED' }] }, { status: 404 }),
+      new Response('unknown error', { status: 404 })]) await assert.rejects(inspect(response));
+  }
 });
 
 test('the active audit workflow pins the publisher, authorizes protected jobs only and avoids release changes', async () => {
@@ -241,6 +362,15 @@ test('the active audit workflow pins the publisher, authorizes protected jobs on
   const helper = await read('../../packages/release-asset-audit/review/publication.mjs');
   const sha = createHash('sha256').update(helper.replaceAll('\r\n', '\n')).digest('hex');
   assert.equal(workflow.split(sha).length, 3);
+  assert.ok(helper.includes("NAME.replaceAll('/', '%2f')"));
+  assert.ok(helper.includes("['push', '--platform', 'linux/amd64', saved.image]"));
+  assert.match(helper, /registry manifest digest = .*config digest =/);
+  assert.match(helper, /npm SHA-512 integrity =/);
+  assert.doesNotMatch(helper + workflow, /IMAGE_ID|\{\{\.Id\}\}|docker image inspect/);
+  assert.match(workflow, /docker save --output audit\.tar[\s\S]*savedImageIdentity\(env\.VERSION, env\.GITHUB_SHA\)/);
+  assert.match(workflow, /CONFIG_DIGEST: \$\{\{ needs\.package\.outputs\.config_digest \}\}/);
+  assert.match(workflow, /sha256sum audit\.tar/);
+  assert.match(workflow, /sha256sum audit\.tgz/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /dry_run:[\s\S]*?default: true/);
   assert.match(workflow, /inputs\.expected_sha == github\.sha/);
