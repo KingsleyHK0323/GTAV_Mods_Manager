@@ -1,0 +1,88 @@
+# OpenAI-Codex: Build unsigned platform artifacts for review; never publish a release.
+name: Cross-platform build verification
+
+on:
+  # OpenAI-Codex_Release & DevOps Manager: Reuse the identical unsigned matrix for owner review.
+  workflow_call:
+  pull_request:
+    branches: [Source_Code]
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-verification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.platform }} unsigned ${{ matrix.bundle }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            os: windows-latest
+            bundle: nsis
+            artifact-path: target/release/bundle/nsis/*.exe
+          - platform: Linux
+            os: ubuntu-latest
+            bundle: deb
+            artifact-path: target/release/bundle/deb/*.deb
+          - platform: macOS
+            os: macos-latest
+            bundle: dmg
+            artifact-path: target/release/bundle/dmg/*.dmg
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned toolchain action
+        with:
+          toolchain: stable
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/gtavmm-app/package-lock.json
+      - name: Install Linux bundle dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev libxdo-dev pkg-config
+      - name: Install locked frontend dependencies
+        working-directory: crates/gtavmm-app
+        run: npm ci
+      - name: Build unsigned native bundle
+        working-directory: crates/gtavmm-app
+        env:
+          CI: 'true'
+        # Tauri's configured beforeBuildCommand runs the frontend build once.
+        run: npm run tauri -- build --bundles ${{ matrix.bundle }}
+      - name: Package Linux executable for direct artifact inspection
+        if: runner.os == 'Linux'
+        run: |
+          install -D -m 0755 target/release/gtavmm-app "$RUNNER_TEMP/gtavmm-linux/bin/gtavmm-app"
+          tar -C "$RUNNER_TEMP/gtavmm-linux" -czf "$RUNNER_TEMP/gtavmm-app-linux.tar.gz" bin/gtavmm-app
+      - name: Upload short-lived build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.bundle }}-${{ github.sha }}
+          path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload Linux executable archive
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-executable-${{ github.sha }}
+          path: ${{ runner.temp }}/gtavmm-app-linux.tar.gz
+          if-no-files-found: error
+          retention-days: 1

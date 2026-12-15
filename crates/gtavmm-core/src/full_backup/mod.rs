@@ -143,7 +143,9 @@ fn create_with_edition_clock(
         .map_err(backup_open_error)?;
     let mut writer = zip::ZipWriter::new(file);
     if let Some(edition) = edition {
-        writer.set_comment(edition.marker());
+        writer
+            .set_comment(edition.marker())
+            .map_err(zip_err("writing zip comment"))?;
     }
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 

@@ -1,0 +1,25 @@
+# OpenAI-Codex_GitHub
+name: Bug report
+description: Report a reproducible problem with GTAV Mods Manager.
+title: "[Bug] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: App version and Windows version
+      description: Include the release tag or commit and your Windows version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a minimal example and omit personal paths or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

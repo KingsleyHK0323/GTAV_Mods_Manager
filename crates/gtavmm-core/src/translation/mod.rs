@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// OpenAI-Codex
 
 //! Translation draft generation (design doc §一-3), scoped to external config files
 //! (`.ini`/`.xml`). `.NET` DLL-embedded string translation is handled separately by
@@ -266,7 +267,8 @@ fn append_xml_general_references(
     text.unescape_with(|_entity| Some(""))
         .map_err(|error| format!("invalid XML text reference: {error}"))?;
 
-    let mut remaining = text.as_ref();
+    let text_bytes: &[u8] = text.as_ref();
+    let mut remaining: &[u8] = text_bytes;
     while let Some(ampersand_index) = remaining.iter().position(|byte| *byte == b'&') {
         let after_ampersand = &remaining[ampersand_index + 1..];
         let semicolon_index = after_ampersand
@@ -343,9 +345,9 @@ fn xml_structure_signature(content: &str) -> Result<Vec<XmlStructureEntry>, Stri
                 entries.push(XmlStructureEntry::End(name));
             }
             Ok(Event::Text(text)) => {
+                let text_bytes: &[u8] = text.as_ref();
                 if open_elements.is_empty() {
-                    if text
-                        .as_ref()
+                    if text_bytes
                         .iter()
                         .any(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
                     {
@@ -398,14 +400,16 @@ fn xml_structure_signature(content: &str) -> Result<Vec<XmlStructureEntry>, Stri
                 }
                 doctype_seen = true;
                 declaration_allowed = false;
-                entries.push(XmlStructureEntry::DocType(doctype.as_ref().to_vec()));
+                let doctype_bytes: &[u8] = doctype.as_ref();
+                entries.push(XmlStructureEntry::DocType(doctype_bytes.to_vec()));
             }
             Ok(Event::PI(instruction)) => {
                 if open_elements.is_empty() {
                     declaration_allowed = false;
                 }
+                let instruction_bytes: &[u8] = instruction.as_ref();
                 entries.push(XmlStructureEntry::ProcessingInstruction(
-                    instruction.as_ref().to_vec(),
+                    instruction_bytes.to_vec(),
                 ));
             }
             Ok(Event::Comment(_)) if open_elements.is_empty() => {

@@ -162,6 +162,16 @@
 - Rejected absolute, drive-prefixed, and parent-directory paths in 7z archive entries before extracting them.
 - Restricted the text editor to existing, non-protected INI/XML/JSON/META/CFG/TXT files with absolute paths and a 5 MiB size limit; symbolic links are rejected.
 
+- Route changes through CODEOWNERS and add gated issue intake, first contributions, path labels, scoped inactivity checks and owner-confirmed Discussion conversion. Add isolated acceptance checks for a named owner-created issue.
+- Gate same-repository Dependabot npm patch updates on a package allowlist, protection, current commit and CI evidence. Report CodeQL results from the protected branch and keep pull-request analysis read-only.
+- Verify formatter and README previews on a clean checkout and write changes only to a review branch. Keep PR creation and approval with a reviewer. Synchronize the generated API page without replacing handwritten Wiki content.
+- Add authenticated release checks for asynchronous notification, an optional Projects adapter and a separate publisher for the release asset verifier. Keep the source package private and verify published bytes or image identity.
+- Add read-only pull-request validation on Ubuntu, Windows, and macOS with Node.js 22 and 24, dynamic discovery of all `.github/scripts` unit tests, and read-only CodeQL analysis with result and database uploads disabled. Add unsigned Windows installer, Linux `.deb` and executable archive, and macOS `.dmg` hosted build artifacts with one-day retention; the macOS path is build-only.
+- Pin checkout and artifact-upload actions in the new and updated automation workflows to Node.js 24-compatible full-SHA releases: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2.
+- Attach commit and merged-PR titles to stable drafts. Add an owner-only, commit-bound acceptance draft with unsigned Windows, Linux and macOS files, a title list and checksums.
+- Refresh locked dependencies with `zip` 9.9.0, `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, `glib` 0.22.11, `rustls` 0.23.49, `cookie` 0.18.4, and the Tauri npm packages `@tauri-apps/api` 2.13.0, CLI 2.13.1, dialog 2.9.0, and opener 2.7.3. Mod-package ZIP imports reject malformed UTF-8 names when the archive declares UTF-8 and retain support for unflagged legacy CP437 names. <!-- OpenAI-Codex -->
+- Pin the package and draft writers by SHA-256. Refuse conflicting existing drafts, assets and versions. <!-- OpenAI-Codex -->
+
 ## [1.0.0] - 2026-10-28 (prepared locally; not yet tagged or released)
 <!-- Anthropic-Claude_Code_Responsible: Source_Code -->
 

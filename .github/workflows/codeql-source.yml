@@ -1,0 +1,49 @@
+# OpenAI-Codex: Submit scans only from the protected source branch, never from PR checkouts.
+name: Source branch code scanning
+
+on:
+  push:
+    branches: [Source_Code]
+  schedule:
+    - cron: '14 3 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-codeql-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.ref == 'refs/heads/Source_Code' && github.ref_protected &&
+      vars.GTAVMM_ENABLE_SOURCE_CODEQL == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, rust, actions]
+    steps:
+      - name: Check out the exact protected branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Initialize CodeQL without compiling repository code
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - name: Upload findings to code scanning
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          upload: always
+          upload-database: false

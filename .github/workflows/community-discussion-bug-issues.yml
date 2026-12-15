@@ -1,0 +1,43 @@
+# OpenAI-Codex: Disabled-by-default bridge requiring a current maintainer's exact confirmation.
+name: Confirmed Discussion bug to issue
+
+on:
+  discussion_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-discussion-bug-${{ github.event.discussion.number }}
+  cancel-in-progress: false
+
+jobs:
+  create-bug-issue:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES == 'true' &&
+      vars.GTAVMM_DISCUSSION_OWNER_ID != '' && github.event.sender.type == 'User' && github.event.comment.user.type == 'User'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      discussions: write
+      issues: write
+    steps:
+      - name: Check out trusted Source_Code automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Create one linked bug issue after current maintainer verification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_DISCUSSION_OWNER_ID: ${{ vars.GTAVMM_DISCUSSION_OWNER_ID }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES: ${{ vars.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES }}
+        run: node .github/scripts/community-automation.mjs discussion

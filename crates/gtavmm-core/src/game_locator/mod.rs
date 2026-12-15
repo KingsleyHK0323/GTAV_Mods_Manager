@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// OpenAI-Codex
 
-//! Game installation detection: Windows Registry → Steam `libraryfolders.vdf` → Epic
-//! manifest scan → Rockstar launcher key (Windows), Proton `compatdata` scan (Linux),
-//! with a manual-path override always available as a fallback.
+//! Game installation detection uses Windows and Linux paths only. The macOS GUI build
+//! intentionally reports no supported game installation; it does not claim detection
+//! or manual-path validation support on that platform.
 //!
 //! Per the project's design principle, this does **not** try to achieve 100% coverage
 //! across every distro/launcher/library-location combination — it detects the most
-//! common cases and always leaves `validate_manual_path` as an equally-supported
-//! fallback for anything auto-detection misses.
+//! common Windows/Linux cases and leaves `validate_manual_path` as a fallback on those
+//! platforms. macOS compilation does not imply game-detection support.
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+compile_error!("gtavmm-core supports desktop builds only on Windows, Linux, and macOS");
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -17,7 +21,9 @@ mod linux;
 
 use std::path::{Path, PathBuf};
 
-use crate::db::models::{DetectedVia, GameInstallation, Platform};
+use crate::db::models::GameInstallation;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use crate::db::models::{DetectedVia, Platform};
 use crate::error::CoreResult;
 
 /// Which edition an install directory was classified as. Both `Legacy` and
@@ -63,6 +69,7 @@ pub fn classify_edition(dir: &Path) -> GameEdition {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn current_platform() -> Platform {
     #[cfg(target_os = "windows")]
     {
@@ -72,12 +79,9 @@ fn current_platform() -> Platform {
     {
         Platform::Linux
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        compile_error!("gtavmm-core only targets Windows and Linux");
-    }
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn to_detect_result(dir: PathBuf, via: DetectedVia) -> DetectResult {
     match classify_edition(&dir) {
         GameEdition::Legacy => DetectResult::Found(GameInstallation {
@@ -99,9 +103,8 @@ fn to_detect_result(dir: PathBuf, via: DetectedVia) -> DetectResult {
 }
 
 /// Attempts auto-detection in priority order (Registry → Steam → Epic → Rockstar on
-/// Windows; Proton `compatdata` scan on Linux). Returns `DetectResult::NotFound` (not
-/// an error) when nothing is found, so callers can fall back to prompting for a
-/// manual path.
+/// Windows; Proton `compatdata` scan on Linux). macOS intentionally returns
+/// `DetectResult::NotFound` without claiming to scan for or validate a game install.
 pub fn detect() -> CoreResult<DetectResult> {
     #[cfg(target_os = "windows")]
     {
@@ -111,11 +114,22 @@ pub fn detect() -> CoreResult<DetectResult> {
     {
         linux::detect()
     }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(DetectResult::NotFound)
+    }
 }
 
-/// Validates a manually-provided path by checking for a recognized executable.
+/// Validates a manually-provided game path on Windows or Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn validate_manual_path(path: &Path) -> CoreResult<DetectResult> {
     Ok(to_detect_result(path.to_path_buf(), DetectedVia::Manual))
+}
+
+/// macOS builds do not claim support for GTA V game installation paths.
+#[cfg(target_os = "macos")]
+pub fn validate_manual_path(_path: &Path) -> CoreResult<DetectResult> {
+    Ok(DetectResult::NotFound)
 }
 
 #[cfg(test)]
@@ -154,6 +168,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn manual_path_validation_recognizes_legacy_install() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("GTA5.exe"), b"").unwrap();
@@ -167,6 +182,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn manual_path_validation_recognizes_enhanced_as_supported() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("GTA5_Enhanced.exe"), b"").unwrap();
@@ -184,6 +200,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
             validate_manual_path(dir.path()).unwrap(),
+            DetectResult::NotFound
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_build_does_not_claim_game_detection_or_manual_path_support() {
+        let candidate = Path::new("/Applications/Grand Theft Auto V.app");
+        assert!(matches!(detect().unwrap(), DetectResult::NotFound));
+        assert!(matches!(
+            validate_manual_path(candidate).unwrap(),
             DetectResult::NotFound
         ));
     }

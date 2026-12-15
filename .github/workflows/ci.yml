@@ -14,14 +14,16 @@ jobs:
   build-and-test:
     strategy:
       fail-fast: false
-      # OpenAI-Codex_release_impl: Validate the Windows-only product.
+      # OpenAI-Codex: Keep Windows integration checks separate from cross-platform packaging.
       matrix:
         os: [windows-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -35,7 +37,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: crates/gtavmm-app/package-lock.json
 

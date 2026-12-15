@@ -1,0 +1,55 @@
+# OpenAI-Codex: Generate a read-only title attachment after a version tag is pushed.
+name: Release commit-title preview
+
+on:
+  # OpenAI-Codex_Release & DevOps Manager: Bind the attachment digest to this run.
+  workflow_call:
+    outputs:
+      notes_sha256:
+        description: SHA-256 of the complete commit and PR title file
+        value: ${{ jobs.preview.outputs.notes_sha256 }}
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      (github.ref_type == 'tag' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Source_Code' &&
+         github.ref_protected && github.actor == github.repository_owner &&
+         github.triggering_actor == github.repository_owner && vars.GTAVMM_ENABLE_REVIEW_DRAFT == 'true'))
+    outputs:
+      notes_sha256: ${{ steps.notes.outputs.sha256 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact commit without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Read exact published-release and commit comparison pages
+        id: notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/release-notes-preview.mjs
+          digest="$(sha256sum "$RUNNER_TEMP/CHANGELOG-COMMITS.md" | cut -d' ' -f1)"
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload review-only title attachment
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-title-preview-${{ github.ref_name }}-${{ github.sha }}
+          path: ${{ runner.temp }}/CHANGELOG-COMMITS.md
+          if-no-files-found: error
+          retention-days: 1

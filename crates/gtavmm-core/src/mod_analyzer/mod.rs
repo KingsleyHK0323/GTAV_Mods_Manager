@@ -478,6 +478,8 @@ fn validate_archive_limits(
     Ok(())
 }
 
+const ZIP_UTF8_FILENAME_FLAG: u16 = 1 << 11;
+
 fn extract_zip_with_limits(
     input: &Path,
     max_entries: usize,
@@ -502,8 +504,16 @@ fn extract_zip_with_limits(
         let entry = archive
             .by_index(index)
             .map_err(|e| unsupported_archive_limit("ZIP", format!("invalid entry: {e}")))?;
+        if entry.flags().as_u16() & ZIP_UTF8_FILENAME_FLAG != 0 {
+            std::str::from_utf8(entry.name_raw()).map_err(|e| {
+                unsupported_archive_limit("ZIP", format!("invalid entry name with UTF-8 flag: {e}"))
+            })?;
+        }
+        let entry_name = entry
+            .name()
+            .map_err(|e| unsupported_archive_limit("ZIP", format!("invalid entry name: {e}")))?;
         if entry_count == 1 {
-            single_root_asi = single_root_asi_name(entry.name(), entry.is_dir());
+            single_root_asi = single_root_asi_name(entry_name.as_ref(), entry.is_dir());
         }
         entry_sizes.push(entry.size());
     }
@@ -1261,6 +1271,52 @@ mod tests {
         writer.finish().unwrap();
     }
 
+    fn rewrite_single_zip_entry_name(
+        zip_path: &Path,
+        original_name: &[u8],
+        replacement_first_byte: u8,
+        utf8_flag: bool,
+    ) {
+        let mut bytes = std::fs::read(zip_path).unwrap();
+        let name_offsets: Vec<usize> = bytes
+            .windows(original_name.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == original_name).then_some(offset))
+            .collect();
+        assert_eq!(name_offsets.len(), 2, "local and central directory names");
+        for offset in name_offsets {
+            bytes[offset] = replacement_first_byte;
+        }
+
+        let mut local_headers = 0;
+        let mut central_headers = 0;
+        for offset in 0..bytes.len().saturating_sub(3) {
+            let signature = &bytes[offset..offset + 4];
+            let flag_offset = if signature == &b"PK\x03\x04"[..] {
+                local_headers += 1;
+                Some(offset + 6)
+            } else if signature == &b"PK\x01\x02"[..] {
+                central_headers += 1;
+                Some(offset + 8)
+            } else {
+                None
+            };
+            if let Some(flag_offset) = flag_offset {
+                let current_flags =
+                    u16::from_le_bytes([bytes[flag_offset], bytes[flag_offset + 1]]);
+                let updated_flags = if utf8_flag {
+                    current_flags | ZIP_UTF8_FILENAME_FLAG
+                } else {
+                    current_flags & !ZIP_UTF8_FILENAME_FLAG
+                };
+                bytes[flag_offset..flag_offset + 2].copy_from_slice(&updated_flags.to_le_bytes());
+            }
+        }
+        assert_eq!(local_headers, 1);
+        assert_eq!(central_headers, 1);
+        std::fs::write(zip_path, bytes).unwrap();
+    }
+
     /// Builds a genuine, unencrypted single-volume RAR 5 archive for classifier tests.
     fn write_test_rar(rar_path: &Path, entries: &[(&str, &[u8])]) {
         let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50);
@@ -1522,6 +1578,29 @@ mod tests {
             !staged_file.exists(),
             "7z staging should be removed with its plan"
         );
+    }
+
+    #[test]
+    fn zip_extraction_rejects_invalid_utf8_entry_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("invalid-entry-name.zip");
+        write_test_zip(&zip_path, &[("entry.asi", b"payload")]);
+        rewrite_single_zip_entry_name(&zip_path, b"entry.asi", 0x82, true);
+
+        let error = extract_zip_with_limits(&zip_path, 10, 16, 16).unwrap_err();
+        assert!(error.to_string().contains("invalid entry name"));
+    }
+
+    #[test]
+    fn zip_extraction_accepts_unflagged_legacy_cp437_entry_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("legacy-cp437-entry-name.zip");
+        write_test_zip(&zip_path, &[("entry.asi", b"payload")]);
+        rewrite_single_zip_entry_name(&zip_path, b"entry.asi", 0x82, false);
+
+        let (staging, single_root_asi) = extract_zip_with_limits(&zip_path, 10, 16, 16).unwrap();
+        assert_eq!(single_root_asi.as_deref(), Some("éntry.asi"));
+        assert!(staging.path().join("éntry.asi").is_file());
     }
 
     #[test]

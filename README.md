@@ -101,7 +101,7 @@ The LML foundation parses a bounded, explicitly supported subset of `install.xml
 
 The current grammar accepts optional `Name`, `Author`, `Version`, `Link` and `Description` metadata, simple `Addons/Addon` streaming/data references, and `Replacements/Replacement` file references. Group `name` and singular `DataFile` `type` are the only resource attributes accepted. Replacements may use a local text reference or a `GamePath`/`FilePath` pair. Legal comments and CDATA are accepted. Resource groups, mixed `Resources`, `ResourceFolders`, Lua, `DlcRpf`, entry replacement and unmodeled attributes are rejected. Input is limited to UTF-8 XML 1.0, 1 MiB, depth 64, 10,000 parser events and 1,024 bytes per reference. Local references require forward slashes and safe relative components; backslashes are deliberately rejected in this phase. Virtual game identifiers are opaque declarations, not normalized conflict keys or host paths. Metadata-only or empty manifests may parse successfully; parsing is not permission to install.
 
-[Visit the GTAV Mods Manager website](https://spacesquare640.github.io/GTAV_Mods_Manager/)
+[Visit the GTAV Mods Manager website](https://kingsleyhk0323.github.io/GTAV_Mods_Manager/)
 
 Code: PolyForm Noncommercial License · Website content: CC BY-NC-SA
 
@@ -296,3 +296,39 @@ For an active App startup request, a thrown or rejected load_startup_state invoc
 The shared install entry point refuses a plan with no files after checking for the GTA5_Enhanced.exe marker and handling unsupported formats, before conflict checks, manual DLC intent, payload writes or install records. For an empty supported plan, the App direct install path checks for that marker again after classification. If the marker exists or the lookup fails, it returns that error before the empty-plan error; these branch errors do not enter its core-error logging path. This marker lookup does not validate the whole game root. Unsupported formats retain their existing handling. Concurrent changes can still affect diagnostics, and package inspection and database opening may already have performed I/O. Existing zero-file records are not changed and may still block profile switching.
 
 A nonempty plan does not prove the package is complete or unchanged after classification. Archive handling and other operations can have side effects; other App errors may still reach the existing log and cleanup path. These source changes and their tests have not been compiled or executed.
+
+### Repository automation and hosted verification
+
+<!-- OpenAI-Codex -->
+Pull-request validation runs read-only checks on Ubuntu, Windows and macOS with Node.js 22 and 24. The workflow discovers every `.test.mjs` unit test under `.github/scripts`, including nested tests, without installing dependencies. Pull-request CodeQL analysis is configured with database and result uploads disabled. Three-platform builds produce unsigned Windows `.exe`, Linux `.deb` and executable `.tar.gz`, and macOS `.dmg` artifacts with one-day retention. The macOS workflow verifies a build only; it does not sign or publish an application. The new and updated automation workflows pin checkout and artifact upload to Node.js 24-compatible releases by full SHA: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2.
+
+The locked dependency refresh includes `zip` 9.9.0 and `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, and Tauri npm API 2.13.0, CLI 2.13.1, dialog 2.9.0 and opener 2.7.3. The lock also updates `glib` 0.22.11, `rustls` 0.23.49 and `cookie` 0.18.4. Mod-package ZIP imports reject malformed UTF-8 names when the archive declares UTF-8 and retain support for unflagged legacy CP437 names. <!-- OpenAI-Codex -->
+
+#### Review and maintenance
+
+[CODEOWNERS](.github/CODEOWNERS) routes source, package and automation changes to the repository owner. GitHub uses the version on the base branch. Authors cannot approve their own changes. Pull-request analysis stays read-only. `GTAVMM_ENABLE_SOURCE_CODEQL` enables upload of JavaScript/TypeScript, Rust and Actions findings on protected `Source_Code` pushes, a weekly schedule and manual runs.
+
+The [maintenance workflow](.github/workflows/source-maintenance-writeback.yml) checks Rust formatting and the README release block on each `Source_Code` push, daily at 04:23 UTC and on request. It ignores drafts and counts uploaded release assets. With `GTAVMM_ENABLE_SOURCE_MAINTENANCE_WRITEBACK` enabled, a fresh checkout must reproduce the preview hash before the bot can create a separate review branch. The job verifies the base, parent and tree and links to the comparison. A reviewer opens the PR. The bot has read-only PR access and never pushes to the protected branch.
+
+The [Wiki publisher](.github/workflows/wiki-api-docs-sync.yml) uses the `wiki-sync-approval` environment and `GTAVMM_ENABLE_APPROVED_WIKI_SYNC`. Relevant pushes and manual runs regenerate only the marked `API-Reference.md` page from the protected tip. A conflicting Wiki push or a handwritten page stops the update.
+
+#### Community and dependency checks
+
+Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. The bridge checks the owner ID and the exact confirmation `!gtavmm create-issue bug`. Privileged handlers use trusted base-branch scripts and never execute a contributor checkout. Intake uses `needs-info` to track missing fields. The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token.
+
+Stale processing requires `GTAVMM_ENABLE_STALE_ACTIONS`, an explicit list of eligible issue numbers and a creation cutoff. The defaults are 60 inactive days and 30 days after a warning. The `keep-open` label excludes an issue. The separate owner-only acceptance check uses a named test issue, synthetic history and a simulated clock. It cannot shorten the production time limits.
+
+Dependabot checks Cargo, npm and Actions weekly. `GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE` and `GTAVMM_DEPENDABOT_NPM_PATCH_ALLOWLIST` limit automated integration to reviewed npm patch candidates from the same repository. The handler checks the PR identity, manifest and lockfile changes, protection and successful checks for the current commit before any write.
+
+#### Release controls
+
+Stable release drafts include a paginated commit and merged-PR title list alongside the Windows installers, checksums and GitHub notes. The owner can use [Acceptance review draft](.github/workflows/review-draft.yml) with `GTAVMM_ENABLE_REVIEW_DRAFT` and the exact protected commit to verify the unsigned three-platform files, titles and checksums in an unpublished draft. The workflow neither pushes a tag nor publishes the desktop application.
+
+The [release asset verifier](packages/release-asset-audit/README.md) has its own npm package and GHCR image. Its [publisher](.github/workflows/publish-release-audit.yml) defaults to a dry run. A protected write verifies the source revision, package identity and registry readback. [Release signals and optional integrations](.github/examples/README.md) are separate from package publication.
+
+<!-- gtavmm-latest-release:start -->
+### Latest published release
+
+- Version: [v1.0.0-beta](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases/tag/v1.0.0-beta)
+- Published: 2026-11-15
+<!-- gtavmm-latest-release:end -->

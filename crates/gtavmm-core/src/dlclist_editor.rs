@@ -102,7 +102,7 @@ fn checked_tag(tag: &BytesStart<'_>) -> CoreResult<String> {
     let name = checked_name(tag.name().as_ref())?;
     // quick_xml handles attribute parsing and duplicates. Also require the XML
     // grammar's whitespace separators; do not accept adjacent quoted values.
-    let bytes = tag.as_ref();
+    let bytes: &[u8] = tag.as_ref();
     let mut offset = tag.name().as_ref().len();
     while offset < bytes.len() {
         require(
@@ -262,21 +262,22 @@ pub fn validate_dlclist(content: &str) -> CoreResult<DlcEditorValidation> {
                 declaration_allowed = false;
             }
             Event::Text(text) => {
+                let text_bytes: &[u8] = text.as_ref();
                 require(
-                    !text.as_ref().windows(3).any(|bytes| bytes == b"]]>"),
+                    !text_bytes.windows(3).any(|bytes| bytes == b"]]>"),
                     "literal ']]>' outside CDATA",
                 )?;
                 // XML character references are legal inside elements, not as
                 // substitutes for grammar whitespace before/after the root.
                 if parser.stack.is_empty() {
                     require(
-                        text.as_ref()
+                        text_bytes
                             .iter()
                             .all(|c| matches!(*c, b' ' | b'\t' | b'\r' | b'\n')),
                         "text outside root",
                     )?;
                 }
-                parser.text(&decoded(text.as_ref())?)?;
+                parser.text(&decoded(text_bytes)?)?;
                 declaration_allowed = false;
             }
             Event::CData(text) => {
@@ -291,7 +292,7 @@ pub fn validate_dlclist(content: &str) -> CoreResult<DlcEditorValidation> {
                     parser.item.is_none(),
                     "comments inside Item are unsupported",
                 )?;
-                let bytes = comment.as_ref();
+                let bytes: &[u8] = comment.as_ref();
                 require(
                     !bytes.windows(2).any(|b| b == b"--") && !bytes.ends_with(b"-"),
                     "invalid XML comment",

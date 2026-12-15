@@ -1,4 +1,5 @@
 // OpenAI-Codex: Prepare and verify release assets without publishing the draft.
+// OpenAI-Codex_Release & DevOps Manager
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir, appendFile } from 'node:fs/promises';
@@ -73,11 +74,27 @@ export function planAssetChanges(expectedAssets, actualAssets) {
   return { existing, missing };
 }
 
-export function validateRelease(release, expectedId, tag) {
-  if (!validId(expectedId) || typeof tag !== 'string' || !TAG_PATTERN.test(tag) ||
+const REVIEW_REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
+const REVIEW_OWNER = 'KingsleyHK0323';
+const REVIEW_BODY = 'Acceptance review only. Do not publish this draft. All builds are unsigned. ' +
+  'See CHANGELOG-COMMITS.md and SHA256SUMS-review.txt for the reviewed source and asset digests.';
+
+function validDraftTag(tag, reviewCommit) {
+  if (typeof tag !== 'string') return false;
+  if (reviewCommit === undefined) return TAG_PATTERN.test(tag);
+  return typeof reviewCommit === 'string' && /^[a-f0-9]{40}$/.test(reviewCommit) && tag === 'review-' + reviewCommit;
+}
+
+export function validateRelease(release, expectedId, tag, reviewCommit) {
+  if (!validId(expectedId) || !validDraftTag(tag, reviewCommit) ||
       !release || release.id !== expectedId || release.tag_name !== tag ||
       release.draft !== true || release.prerelease === true) {
     throw new Error('Release identity, tag or draft state does not match.');
+  }
+  if (reviewCommit !== undefined && (release.target_commitish !== reviewCommit || release.prerelease !== false ||
+      release.name !== 'GTAV Mods Manager ' + tag || release.body !== REVIEW_BODY ||
+      release.published_at !== null || release.author?.login !== 'github-actions[bot]')) {
+    throw new Error('Review draft owner, target, body or publication state does not match.');
   }
 }
 
@@ -93,8 +110,8 @@ export async function collectPages(fetchPage) {
   throw new Error('The paginated API response exceeded the safety limit.');
 }
 
-export function selectDraftRelease(releases, tag) {
-  if (!Array.isArray(releases) || typeof tag !== 'string' || !TAG_PATTERN.test(tag)) {
+export function selectDraftRelease(releases, tag, reviewCommit) {
+  if (!Array.isArray(releases) || !validDraftTag(tag, reviewCommit)) {
     throw new Error('Invalid release list or tag.');
   }
   const ids = new Set();
@@ -105,9 +122,13 @@ export function selectDraftRelease(releases, tag) {
       throw new Error('Release listing contains invalid or duplicate records.');
     }
     ids.add(release.id);
+    if (reviewCommit !== undefined && release.tag_name !== tag &&
+        (release.name === 'GTAV Mods Manager ' + tag || (release.target_commitish === reviewCommit && release.body === REVIEW_BODY))) {
+      throw new Error('Another review draft already targets this source commit.');
+    }
     if (release.tag_name === tag) {
       if (selected) throw new Error('More than one release uses the requested tag.');
-      validateRelease(release, release.id, tag);
+      validateRelease(release, release.id, tag, reviewCommit);
       selected = release;
     }
   }
@@ -125,26 +146,29 @@ export async function verifyAssetContent(expected, actual, readDigest) {
   }
 }
 
-export async function reconcileDraftAssets({ releaseId, tag, expectedAssets, api }) {
+export async function reconcileDraftAssets({ releaseId, tag, expectedAssets, api, reviewCommit, allowUpload = true }) {
   if (!api || typeof api.getRelease !== 'function' || typeof api.listAssets !== 'function' ||
       typeof api.getAssetDigest !== 'function' || typeof api.uploadAsset !== 'function' ||
       typeof api.verifyTag !== 'function') {
     throw new Error('The release API is incomplete.');
   }
-  validateRelease(await api.getRelease(releaseId), releaseId, tag);
+  validateRelease(await api.getRelease(releaseId), releaseId, tag, reviewCommit);
   await api.verifyTag();
   const current = await collectPages((page) => api.listAssets(releaseId, page));
   const plan = planAssetChanges(expectedAssets, current);
+  if (!allowUpload && plan.missing.length) {
+    throw new Error('An existing draft is incomplete. It was left untouched for manual review.');
+  }
   for (const pair of plan.existing) {
     await verifyAssetContent(pair.expected, pair.actual, api.getAssetDigest);
   }
   for (const asset of plan.missing) {
-    validateRelease(await api.getRelease(releaseId), releaseId, tag);
+    validateRelease(await api.getRelease(releaseId), releaseId, tag, reviewCommit);
     await api.verifyTag();
     await api.uploadAsset(releaseId, asset);
   }
 
-  validateRelease(await api.getRelease(releaseId), releaseId, tag);
+  validateRelease(await api.getRelease(releaseId), releaseId, tag, reviewCommit);
   await api.verifyTag();
   const finalAssets = await collectPages((page) => api.listAssets(releaseId, page));
   const finalPlan = planAssetChanges(expectedAssets, finalAssets);
@@ -152,7 +176,7 @@ export async function reconcileDraftAssets({ releaseId, tag, expectedAssets, api
   for (const pair of finalPlan.existing) {
     await verifyAssetContent(pair.expected, pair.actual, api.getAssetDigest);
   }
-  validateRelease(await api.getRelease(releaseId), releaseId, tag);
+  validateRelease(await api.getRelease(releaseId), releaseId, tag, reviewCommit);
   await api.verifyTag();
   return { releaseId, assets: expectedAssets };
 }
@@ -169,7 +193,7 @@ async function digestStream(stream, maxSize = Number.MAX_SAFE_INTEGER) {
   return { size, sha256: hash.digest('hex') };
 }
 
-async function collectInstallerFiles(directory, extensions) {
+async function collectInstallerFiles(directory, extensions, strict = false) {
   const root = await lstat(directory);
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('Installer directory is invalid.');
   const files = [];
@@ -179,6 +203,9 @@ async function collectInstallerFiles(directory, extensions) {
     for (const entry of entries) {
       const fullPath = path.join(current, entry.name);
       if (entry.isSymbolicLink()) throw new Error('Installer artifacts contain a symbolic link.');
+      if (strict && (!entry.isFile() || !extensions.includes(path.extname(entry.name).toLowerCase()))) {
+        throw new Error('Unexpected file or directory in draft artifact.');
+      }
       if (entry.isDirectory()) await visit(fullPath);
       else if (entry.isFile() && extensions.includes(path.extname(entry.name).toLowerCase())) {
         const name = validateAssetName(entry.name);
@@ -213,9 +240,48 @@ export async function collectExpectedAssets(root, collect = collectInstallerFile
   return assets;
 }
 
-function createGithubApi({ repository, token, tag, commit }) {
+export async function collectDraftAssets(root, notesDigest, review, collect = collectInstallerFiles) {
+  const notes = await collect(path.join(root, 'titles'), ['.md'], true);
+  if (!SHA256_PATTERN.test(notesDigest || '') || notes.length !== 1 || notes[0].name !== 'CHANGELOG-COMMITS.md' ||
+      !notes[0].size || notes[0].size > 2 * 1024 * 1024 || notes[0].sha256 !== notesDigest) {
+    throw new Error('The commit-title attachment does not match the verified notes job.');
+  }
+  if (!review) {
+    const assets = [...await collectExpectedAssets(root, collect), ...notes];
+    planAssetChanges(assets, []);
+    return assets;
+  }
+  const assets = [];
+  for (const [folder, suffix] of [['nsis', '.exe'], ['deb', '.deb'], ['dmg', '.dmg'], ['linux', '.tar.gz']]) {
+    const files = await collect(path.join(root, folder), [path.extname('file' + suffix)], true);
+    if (files.length !== 1 || !files[0].size || !files[0].name.toLowerCase().endsWith(suffix) ||
+        (folder === 'linux' && files[0].name !== 'gtavmm-app-linux.tar.gz')) {
+      throw new Error('The ' + folder + ' review artifact is missing, unexpected or ambiguous.');
+    }
+    assets.push({ ...files[0], name: validateAssetName(files[0].name).replaceAll(' ', '.') });
+  }
+  assets.push(...notes);
+  planAssetChanges(assets, []);
+  assets.push(checksumAsset('SHA256SUMS-review.txt', assets));
+  return assets;
+}
+
+export function reviewSource(env) {
+  const commit = env.GITHUB_SHA;
+  if (env.GITHUB_REPOSITORY !== REVIEW_REPOSITORY || env.GH_REPOSITORY !== REVIEW_REPOSITORY ||
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/Source_Code' ||
+      env.GITHUB_REF_PROTECTED !== 'true' || env.GITHUB_ACTOR !== REVIEW_OWNER ||
+      env.GITHUB_TRIGGERING_ACTOR !== REVIEW_OWNER || env.ENABLE_REVIEW_DRAFT !== 'true' ||
+      !/^[0-9a-f]{40}$/.test(commit || '') || env.EXPECTED_SHA !== commit) {
+    throw new Error('Review requires explicit owner approval of the protected Source_Code head.');
+  }
+  return commit;
+}
+
+function createGithubApi({ repository, token, tag, commit, reviewCommit }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || !token ||
-      !TAG_PATTERN.test(tag) || !COMMIT_PATTERN.test(commit)) {
+      !validDraftTag(tag, reviewCommit) || !COMMIT_PATTERN.test(commit) ||
+      (reviewCommit !== undefined && (commit !== reviewCommit || repository !== REVIEW_REPOSITORY))) {
     throw new Error('Required GitHub release context is invalid.');
   }
   const repoPath = '/repos/' + repository;
@@ -251,6 +317,15 @@ function createGithubApi({ repository, token, tag, commit }) {
   }
 
   async function verifyTag() {
+    if (reviewCommit !== undefined) {
+      const refs = await json(repoPath + '/git/matching-refs/tags/' + tag);
+      if (!Array.isArray(refs) || refs.length !== 0) throw new Error('The review tag namespace is already occupied.');
+      const branch = await json(repoPath + '/branches/Source_Code');
+      if (branch?.name !== 'Source_Code' || branch.protected !== true || branch.commit?.sha !== reviewCommit) {
+        throw new Error('Protected Source_Code has moved or is no longer protected.');
+      }
+      return true;
+    }
     let object = (await json(repoPath + '/git/ref/tags/' + encodeURIComponent(tag))).object;
     const seen = new Set();
     for (let depth = 0; depth < 8; depth += 1) {
@@ -296,7 +371,7 @@ function createGithubApi({ repository, token, tag, commit }) {
 
   async function uploadAsset(id, asset) {
     const release = await getRelease(id);
-    validateRelease(release, id, tag);
+    validateRelease(release, id, tag, reviewCommit);
     if (typeof release.upload_url !== 'string' || !release.upload_url.endsWith('{?name,label}')) {
       throw new Error('Release upload URL is invalid.');
     }
@@ -308,6 +383,7 @@ function createGithubApi({ repository, token, tag, commit }) {
         target.port || target.username || target.password || target.pathname.toLowerCase() !== expectedPath.toLowerCase() ||
         target.search || target.hash) throw new Error('Release upload URL is unsafe.');
     target.searchParams.set('name', validateAssetName(asset.name));
+    if (reviewCommit !== undefined) await verifyTag();
     const body = asset.data ?? createReadStream(asset.path);
     const response = await request(target, {
       method: 'POST', headers: { ...auth, Accept: 'application/vnd.github+json',
@@ -323,10 +399,13 @@ function createGithubApi({ repository, token, tag, commit }) {
     await verifyTag();
     const release = await json(repoPath + '/releases', { method: 'POST', body: {
       tag_name: tag, name: 'GTAV Mods Manager ' + tag, draft: true, prerelease: false,
-      generate_release_notes: true,
-      body: 'Windows installers are unsigned and may show a SmartScreen warning on first run.',
+      ...(reviewCommit === undefined ? {
+        generate_release_notes: true,
+        body: 'Windows installers are unsigned and may show a SmartScreen warning on first run. ' +
+          'CHANGELOG-COMMITS.md contains the complete commit and merged pull-request titles.',
+      } : { target_commitish: reviewCommit, generate_release_notes: false, body: REVIEW_BODY }),
     } });
-    validateRelease(release, release.id, tag);
+    validateRelease(release, release.id, tag, reviewCommit);
     return release;
   }
 
@@ -334,34 +413,40 @@ function createGithubApi({ repository, token, tag, commit }) {
 }
 
 // OpenAI-Codex_release_work: Verify the created draft by ID, without assuming list visibility or repository permissions metadata.
-export async function prepareDraftRelease({ tag, expectedAssets, api }) {
+export async function prepareDraftRelease({ tag, expectedAssets, api, reviewCommit }) {
+  planAssetChanges(expectedAssets, []);
   await api.verifyTag();
   const releases = await collectPages(api.listReleases);
-  let release = selectDraftRelease(releases, tag);
-  if (!release) release = await api.createDraft();
-  validateRelease(await api.getRelease(release.id), release.id, tag);
-  const result = await reconcileDraftAssets({ releaseId: release.id, tag, expectedAssets, api });
-  validateRelease(await api.getRelease(result.releaseId), result.releaseId, tag);
+  const existing = selectDraftRelease(releases, tag, reviewCommit);
+  const release = existing ?? await api.createDraft();
+  validateRelease(release, release.id, tag, reviewCommit);
+  validateRelease(await api.getRelease(release.id), release.id, tag, reviewCommit);
+  const result = await reconcileDraftAssets({
+    releaseId: release.id, tag, expectedAssets, api, reviewCommit, allowUpload: !existing,
+  });
+  validateRelease(await api.getRelease(result.releaseId), result.releaseId, tag, reviewCommit);
+  await api.verifyTag();
   return result;
 }
 
 async function main() {
   const repository = process.env.GH_REPOSITORY || '';
   const token = process.env.GH_TOKEN || '';
-  const tag = process.env.RELEASE_TAG || '';
+  const reviewCommit = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? reviewSource(process.env) : undefined;
+  const tag = reviewCommit ? 'review-' + reviewCommit : process.env.RELEASE_TAG || '';
   const commit = process.env.GITHUB_SHA || '';
   const runnerTemp = process.env.RUNNER_TEMP || '';
   if (!path.isAbsolute(runnerTemp)) throw new Error('Runner temporary directory is unavailable.');
-  const expectedAssets = await collectExpectedAssets(path.join(runnerTemp, 'release-assets'));
-  const api = createGithubApi({ repository, token, tag, commit });
-  const result = await prepareDraftRelease({ tag, expectedAssets, api });
+  const expectedAssets = await collectDraftAssets(path.join(runnerTemp, 'release-assets'), process.env.NOTES_SHA256, Boolean(reviewCommit));
+  const api = createGithubApi({ repository, token, tag, commit, reviewCommit });
+  const result = await prepareDraftRelease({ tag, expectedAssets, api, reviewCommit });
   const lines = [
     '## Verified release draft', '',
-    'Tag: ' + tag, 'Commit: ' + commit, 'Release ID: ' + result.releaseId,
+    (reviewCommit ? 'Draft identifier (no Git tag): ' : 'Tag: ') + tag, 'Commit: ' + commit, 'Release ID: ' + result.releaseId,
     'Run: ' + (process.env.GITHUB_RUN_ID || 'unknown') + ', attempt: ' + (process.env.GITHUB_RUN_ATTEMPT || 'unknown'), '',
     '| Asset | Bytes | SHA-256 |', '| --- | ---: | --- |',
     ...result.assets.map((asset) => '| ' + asset.name + ' | ' + asset.size + ' | ' + asset.sha256 + ' |'),
-    '', 'The draft remains unpublished. Recheck its assets before manual publication.', '',
+    '', reviewCommit ? REVIEW_BODY : 'The draft remains unpublished. Recheck its assets before manual publication.', '',
   ];
   const summary = lines.join('\n');
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary, 'utf8');

@@ -1,0 +1,110 @@
+# OpenAI-Codex_CICD
+# Pollers must verify the workflow path, event, trusted ref, successful signal job and verification step.
+# A title alone is not evidence of a successful check.
+name: Verify or notify the release receiver
+run-name: >-
+  ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Source_Code' &&
+  github.actor == 'KingsleyHK0323' && github.triggering_actor == 'KingsleyHK0323' &&
+  inputs.mode == 'verify' && inputs.release_tag == 'v1.0.0-beta') ||
+  (github.event_name == 'release' && vars.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true' &&
+  github.event.action == 'published' && github.event.release.draft == false && github.event.release.prerelease == false))
+  && format('GTAVMM notice {0}', github.event.release.tag_name || inputs.release_tag) || 'GTAVMM release delivery' }}
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release for acceptance
+        type: choice
+        required: true
+        default: v1.0.0-beta
+        options: [v1.0.0-beta]
+      mode:
+        description: Verify a public notice or use the protected direct delivery
+        type: choice
+        required: true
+        default: verify
+        options: [verify, dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: release-dispatch-${{ github.event.release.id || '445702174' }}
+  cancel-in-progress: false
+jobs:
+  signal:
+    name: Verify release signal
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.repository_id == '1261155644' &&
+      github.repository_owner_id == '157894869' &&
+      github.event.repository.default_branch == 'Source_Code' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/Source_Code' && github.actor == 'KingsleyHK0323' &&
+        github.triggering_actor == 'KingsleyHK0323' &&
+        inputs.release_tag == 'v1.0.0-beta' && inputs.mode == 'verify') ||
+       (github.event_name == 'release' && github.event.action == 'published' &&
+        github.ref_type == 'tag' && github.event.release.draft == false && github.event.release.prerelease == false &&
+        vars.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the trusted default branch
+        id: source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Verify published release and Source_Code
+        env:
+          GTAVMM_CHECKOUT_SHA: ${{ steps.source.outputs.commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_DISPATCH_SIGNAL_ENABLED: ${{ vars.RELEASE_DISPATCH_SIGNAL_ENABLED }}
+        run: node .github/scripts/release-dispatch/send-release-dispatch.mjs
+
+  notify:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.repository_id == '1261155644' &&
+      github.repository_owner_id == '157894869' &&
+      github.event.repository.default_branch == 'Source_Code' &&
+      vars.RELEASE_DISPATCH_ENABLED == 'true' &&
+      vars.RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER == 'KingsleyHK0323' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/Source_Code' && github.actor == 'KingsleyHK0323' &&
+        github.triggering_actor == 'KingsleyHK0323' &&
+        inputs.release_tag == 'v1.0.0-beta' && inputs.mode == 'dispatch') ||
+       (github.event_name == 'release' && github.event.action == 'published' &&
+        github.ref_type == 'tag' && github.event.release.draft == false && github.event.release.prerelease == false &&
+        vars.RELEASE_DISPATCH_SIGNAL_ENABLED != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-dispatch
+    steps:
+      - name: Check out the trusted default branch
+        id: source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Revalidate the publication and notify the approved receiver
+        env:
+          GTAVMM_CHECKOUT_SHA: ${{ steps.source.outputs.commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_DISPATCH_ENABLED: ${{ vars.RELEASE_DISPATCH_ENABLED }}
+          RELEASE_DISPATCH_SIGNAL_ENABLED: ${{ vars.RELEASE_DISPATCH_SIGNAL_ENABLED }}
+          RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER: ${{ vars.RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER }}
+          RELEASE_DISPATCH_DESTINATION_REPOSITORY: ${{ secrets.RELEASE_DISPATCH_DESTINATION_REPOSITORY }}
+          RELEASE_DISPATCH_DESTINATION_ID: ${{ secrets.RELEASE_DISPATCH_DESTINATION_ID }}
+          RELEASE_DISPATCH_ALLOWED_DESTINATIONS: ${{ secrets.RELEASE_DISPATCH_ALLOWED_DESTINATIONS }}
+          RELEASE_DISPATCH_ALLOWED_DESTINATION_ID: ${{ secrets.RELEASE_DISPATCH_ALLOWED_DESTINATION_ID }}
+          GTAVMM_RELEASE_DISPATCH_TOKEN: ${{ secrets.GTAVMM_RELEASE_DISPATCH_TOKEN }}
+        run: node .github/scripts/release-dispatch/send-release-dispatch.mjs

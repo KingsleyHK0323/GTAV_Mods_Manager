@@ -1,0 +1,46 @@
+# OpenAI-Codex: Disabled-by-default stale warnings and closures with activity rechecks.
+name: Community stale issue sweep
+
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-stale-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  stale-issues:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_STALE_ACTIONS == 'true' &&
+      vars.GTAVMM_STALE_ALLOWED_ISSUES != '' && vars.GTAVMM_STALE_MIN_CREATED_AT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out trusted Source_Code automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Warn or close only after a fresh activity and state check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_STALE_ACTIONS: ${{ vars.GTAVMM_ENABLE_STALE_ACTIONS }}
+          GTAVMM_STALE_INACTIVE_DAYS: ${{ vars.GTAVMM_STALE_INACTIVE_DAYS }}
+          GTAVMM_STALE_WARNING_DAYS: ${{ vars.GTAVMM_STALE_WARNING_DAYS }}
+          GTAVMM_STALE_ALLOWED_ISSUES: ${{ vars.GTAVMM_STALE_ALLOWED_ISSUES }}
+          GTAVMM_STALE_MIN_CREATED_AT: ${{ vars.GTAVMM_STALE_MIN_CREATED_AT }}
+        run: node .github/scripts/community-automation.mjs stale

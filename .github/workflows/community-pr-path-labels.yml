@@ -1,0 +1,42 @@
+# OpenAI-Codex: Opt-in path labels using trusted configuration and existing labels only.
+name: Community pull request path labels
+
+on:
+  pull_request_target:
+    branches: [Source_Code]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-path-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  label-paths:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_PR_PATH_LABELS == 'true' &&
+      github.event.sender.type == 'User' && github.event.pull_request.user.type == 'User'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted label configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/Source_Code
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Apply existing labels after checking the current pull request and catalog
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GTAVMM_ENABLE_COMMUNITY_AUTOMATION: ${{ vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION }}
+          GTAVMM_ENABLE_PR_PATH_LABELS: ${{ vars.GTAVMM_ENABLE_PR_PATH_LABELS }}
+        run: node .github/scripts/community-automation.mjs labels
