@@ -313,6 +313,8 @@ The [maintenance workflow](.github/workflows/source-maintenance-writeback.yml) c
 
 The [Wiki publisher](.github/workflows/wiki-api-docs-sync.yml) uses the `wiki-sync-approval` environment and `GTAVMM_ENABLE_APPROVED_WIKI_SYNC`. Relevant pushes and manual runs regenerate only the marked `API-Reference.md` page from the protected tip. The generator escapes backslashes and pipes in table cells, strips trailing whitespace and ends the page with one newline. The publisher rejects unexpected whitespace, conflicting pushes and handwritten pages.
 
+The [schedule health check](.github/workflows/schedule-health.yml) runs hourly at minute 37 UTC and when its own files change on `Source_Code`. It reads only scheduled runs on that branch for the four monitored workflows. The job summary lists missing, delayed, unsuccessful and inactive runs. Successful reruns are reported separately. A two-hour grace period distinguishes a recent deadline from a delay. Inspection fails when the API or identity cannot be verified. Workflow health warnings remain visible without failing the inspection.
+
 #### Community and dependency checks
 
 Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. The bot flags missing fields with `needs-info` and checks the issue timeline before removing its label. If it cannot verify the label history, it leaves the reminder in place.
