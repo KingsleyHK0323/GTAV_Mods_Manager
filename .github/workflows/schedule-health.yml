@@ -1,0 +1,43 @@
+# OpenAI-Codex: Inspect scheduled runs without modifying repository state.
+name: Schedule health
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  push:
+    branches: [Source_Code]
+    paths:
+      - .github/workflows/schedule-health.yml
+      - .github/scripts/schedule-health.mjs
+      - .github/scripts/schedule-health.test.mjs
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: schedule-health-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' &&
+      github.repository_id == '1261155644' && github.repository_owner_id == '157894869' &&
+      github.ref == 'refs/heads/Source_Code' && github.ref_protected &&
+      ((github.event_name == 'schedule' && github.event.schedule == '37 * * * *') ||
+       (github.event_name == 'push' && github.event.deleted == false))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check out the protected source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect scheduled workflow health
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEALTH_SCHEDULE: ${{ github.event.schedule }}
+          HEALTH_PUSH_DELETED: ${{ github.event.deleted }}
+        run: node .github/scripts/schedule-health.mjs
