@@ -174,6 +174,7 @@
 - Check both draft and ready maintenance PRs before creating a branch. Normalize Wiki whitespace and escape table cells before publication.
 - Preserve issue reminders when label history is unclear. Keep owner-created `[Acceptance only]` Discussions out of the bug queue.
 - Check PR welcomes and path labels after CI completes. Revalidate the PR before writing and reserve merged-PR project sync for manual runs.
+- Fail active stale checks before modifying issues if the configuration is invalid or the `stale` label is missing. Require UTC cutoffs with three millisecond digits.
 - Verify scoped npm package integrity and the saved Linux image configuration. Report the GHCR manifest and configuration digests separately. <!-- OpenAI-Codex_Wiki & Documentation Writer -->
 
 ## [1.0.0] - 2026-10-28 (prepared locally; not yet tagged or released)

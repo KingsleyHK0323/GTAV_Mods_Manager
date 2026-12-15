@@ -323,7 +323,9 @@ The repository owner can confirm a bug by commenting `!gtavmm create-issue bug` 
 
 The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token. The optional [project sync workflow](.github/workflows/community-project-sync.yml) reacts to issues opening, reopening or closing. For merged PRs, the repository owner must run it manually with `kind=merged-pr`. Only linked, closed issues in this repository qualify.
 
-Stale processing requires `GTAVMM_ENABLE_STALE_ACTIONS`, an explicit list of eligible issue numbers and a creation cutoff. The defaults are 60 inactive days and 30 days after a warning. The `keep-open` label excludes an issue. The separate owner-only acceptance check uses a named test issue, synthetic history and a simulated clock. It cannot shorten the production time limits.
+For stale checks, set `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and `GTAVMM_ENABLE_STALE_ACTIONS` to `true`. List up to 100 distinct issue numbers in `GTAVMM_STALE_ALLOWED_ISSUES`, separated by commas. Set `GTAVMM_STALE_MIN_CREATED_AT` to the earliest eligible creation time in UTC, with exactly three millisecond digits and a final `Z` (for example, `2026-01-01T00:00:00.000Z`). The cutoff cannot be in the future.
+
+An empty list or cutoff skips the job. Once the check runs, invalid settings or a missing `stale` label fail the job before any issue changes. The defaults are 60 inactive days and 30 days after a warning. The `keep-open` label excludes an issue. The separate owner-only acceptance check uses a named test issue, synthetic history and a simulated clock. It cannot shorten the production time limits.
 
 Dependabot checks Cargo, npm and Actions weekly. `GTAVMM_ENABLE_DEPENDABOT_AUTO_MERGE` and `GTAVMM_DEPENDABOT_NPM_PATCH_ALLOWLIST` limit automated integration to reviewed npm patch candidates from the same repository. The handler checks the PR identity, manifest and lockfile changes, protection and successful checks for the current commit before any write.
 

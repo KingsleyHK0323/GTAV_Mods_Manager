@@ -1280,6 +1280,13 @@ export function buildAutomationTask(feature, event, env) {
   throw new Error('Unknown community automation feature.');
 }
 
+// Treat enabled stale configuration failures as failed jobs without logging input data.
+export function assertCommunityResult(feature, enabled, result) {
+  if (feature !== 'stale' || enabled !== true) return;
+  if (result?.status === 'invalid-config') throw new Error('Stale automation configuration is invalid; no writes were attempted.');
+  if (result?.status === 'blocked-missing-stale-label') throw new Error('The required stale label is missing; no writes were attempted.');
+}
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const feature = argv[0];
   const event = await readEvent();
@@ -1308,6 +1315,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   else if (task.feature === 'stale') result = await runStaleSweep(client, task.options);
   else if (task.feature === 'project') result = await runProjectSync(client, task.options);
   else result = await runDiscussionToIssue(client, task.options);
+  assertCommunityResult(feature, task.options.enabled, result);
   console.log(`Community automation ${feature}: ${result.status}; writes=${result.writes}.`);
   return result;
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import {
+  assertCommunityResult,
   buildAutomationTask,
   configuredPathLabels,
   GitHubApiClient,
@@ -478,20 +479,39 @@ function ciPullRequestFixture() {
   return { client, event };
 }
 
-test('PR community workflows use protected CI events without PR checkout or artifacts', async () => {
-  for (const file of ['community-pr-path-labels.yml', 'community-first-contribution.yml']) {
-    const workflow = await readFile(new URL('../workflows/' + file, import.meta.url), 'utf8');
-    assert.match(workflow, /workflow_run:\n    workflows: \[CI\]\n    types: \[completed\]/);
-    assert.doesNotMatch(workflow, /pull_request_target:|download-artifact|actions\/cache|ref:.*workflow_run/);
-    assert.match(workflow, /ref: refs\/heads\/Source_Code/);
-    assert.match(workflow, /actions: read/);
-    assert.match(workflow, /package-manager-cache: false/);
-    assert.match(workflow, /persist-credentials: false/);
-  }
-  const project = await readFile(new URL('../workflows/community-project-sync.yml', import.meta.url), 'utf8');
+function assertPrCommunityWorkflow(text) {
+  const workflow = text.replace(/\r\n/g, '\n');
+  assert.match(workflow, /workflow_run:\n    workflows: \[CI\]\n    types: \[completed\]/);
+  assert.doesNotMatch(workflow, /pull_request_target:|download-artifact|actions\/cache|ref:.*workflow_run/);
+  assert.match(workflow, /ref: refs\/heads\/Source_Code/);
+  assert.match(workflow, /actions: read/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.match(workflow, /persist-credentials: false/);
+}
+
+function assertProjectCommunityWorkflow(text) {
+  const project = text.replace(/\r\n/g, '\n');
   assert.doesNotMatch(project, /pull_request_target:/);
   assert.match(project, /issues:\n    types: \[opened, reopened, closed\]/);
   assert.match(project, /workflow_dispatch:/);
+}
+
+test('PR community workflows use protected CI events without PR checkout or artifacts', async () => {
+  for (const file of ['community-pr-path-labels.yml', 'community-first-contribution.yml']) {
+    const text = await readFile(new URL('../workflows/' + file, import.meta.url), 'utf8');
+    const lf = text.replace(/\r\n/g, '\n');
+    for (const variant of [lf, lf.replace(/\n/g, '\r\n')]) {
+      assertPrCommunityWorkflow(variant);
+      assert.throws(() => assertPrCommunityWorkflow(variant.replace('workflow_run:', 'pull_request_target:')));
+      assert.throws(() => assertPrCommunityWorkflow(variant.replace('types: [completed]', 'types: [requested]')));
+    }
+  }
+  const text = await readFile(new URL('../workflows/community-project-sync.yml', import.meta.url), 'utf8');
+  const lf = text.replace(/\r\n/g, '\n');
+  for (const variant of [lf, lf.replace(/\n/g, '\r\n')]) {
+    assertProjectCommunityWorkflow(variant);
+    assert.throws(() => assertProjectCommunityWorkflow('pull_request_target:\n' + variant));
+  }
 });
 
 test('trusted CI completion handles failed CI and fork PRs without executing their content', async () => {
@@ -565,6 +585,27 @@ test('stale actions stop when the repository has no pre-created stale label', as
     status: 'blocked-missing-stale-label', writes: 0, issues: 0,
   });
   assert.equal(writes, 0);
+});
+
+test('enabled stale configuration failures fail the CLI without exposing input data', async () => {
+  const forbidden = new Proxy({}, { get: () => async () => { throw new Error('Unexpected API access.'); } });
+  const invalid = await runScopedStaleSweep(forbidden, { enabled: true, allowedIssues: [] });
+  assert.deepEqual(invalid, { status: 'invalid-config', writes: 0, issues: 0 });
+  assert.throws(() => assertCommunityResult('stale', true, invalid), {
+    message: 'Stale automation configuration is invalid; no writes were attempted.',
+  });
+  const missing = await runScopedStaleSweep({ async listLabels() { return []; } }, {
+    enabled: true, ...staleScope,
+  });
+  assert.deepEqual(missing, { status: 'blocked-missing-stale-label', writes: 0, issues: 0 });
+  assert.throws(() => assertCommunityResult('stale', true, missing), {
+    message: 'The required stale label is missing; no writes were attempted.',
+  });
+  for (const status of ['disabled', 'no-change']) {
+    assert.doesNotThrow(() => assertCommunityResult('stale', true, { status, writes: 0 }));
+  }
+  assert.doesNotThrow(() => assertCommunityResult('stale', false, invalid));
+  assert.doesNotThrow(() => assertCommunityResult('intake', true, invalid));
 });
 
 test('stale actions require an explicit issue list and creation cutoff and skip protected or bot issues', async () => {
