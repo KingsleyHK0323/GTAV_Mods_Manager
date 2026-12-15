@@ -340,4 +340,5 @@ The [release asset verifier](packages/release-asset-audit/README.md) has its own
 
 - Version: [v1.0.0-beta](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases/tag/v1.0.0-beta)
 - Published: 2026-11-15
+- [Release assets](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases/tag/v1.0.0-beta): 3
 <!-- gtavmm-latest-release:end -->
