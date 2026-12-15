@@ -452,7 +452,13 @@ function sourceLink(repository, ref, filePath, line) {
 }
 
 function escapeTableCell(value) {
-  return String(value).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ').trim();
+  // Escape backslashes first so they cannot cancel the pipe escape in a GFM table.
+  return String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ').trim();
+}
+
+// Git's whitespace check rejects trailing spaces and extra blank lines at EOF.
+export function normalizeGeneratedMarkdown(markdown) {
+  return markdown.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n+$/, '') + '\n';
 }
 
 function validateRepository(repository) {
@@ -519,7 +525,7 @@ export function renderMarkdown(surface, options = {}) {
     '- This page is a navigation index, not a substitute for rustdoc or source review.',
     '',
   );
-  return lines.join('\n');
+  return normalizeGeneratedMarkdown(lines.join('\n'));
 }
 
 export async function generateApiIndex(options) {
@@ -581,7 +587,7 @@ export async function runCli(args = process.argv.slice(2)) {
       process.stdout.write('Usage: node generate-api-docs.mjs --source-root <workspace> --out <markdown-file> [--repo owner/name] [--ref commit-or-branch] [--check]\n');
       return 0;
     }
-    const content = `${await generateApiIndex(options)}\n`;
+    const content = await generateApiIndex(options);
     const outputPath = resolve(options.outputPath);
     if (options.check) {
       const current = await readFile(outputPath, 'utf8');

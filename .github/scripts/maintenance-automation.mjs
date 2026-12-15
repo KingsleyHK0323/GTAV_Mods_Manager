@@ -7,6 +7,11 @@ const SHA_PATTERN = /^[a-f0-9]{40}$/i;
 const SAFE_PATH_PART = /^[A-Za-z0-9._-]+$/;
 const TRUSTED_EVENTS = new Set(['push', 'schedule', 'workflow_dispatch']);
 
+function isTrustedMaintenanceAuthor(user) {
+  return (user?.id === 41898282 && user.login === 'github-actions[bot]' && user.type === 'Bot') ||
+    (user?.id === 157894869 && user.login === 'KingsleyHK0323' && user.type === 'User');
+}
+
 export function isTrustedWritebackContext({ repository, ref, eventName, enabled }) {
   return repository === SOURCE_REPOSITORY && ref === 'refs/heads/' + SOURCE_BRANCH &&
     TRUSTED_EVENTS.has(eventName) && enabled === true;
@@ -174,7 +179,7 @@ async function verifyExistingBranch(plan, branchSha, api) {
 }
 
 function validatePullRequest(pr, plan) {
-  if (!pr || pr.state !== 'open' || pr.draft !== true ||
+  if (!pr || pr.state !== 'open' || typeof pr.draft !== 'boolean' || !isTrustedMaintenanceAuthor(pr.user) ||
       pr.head?.ref !== plan.branch || pr.base?.ref !== plan.baseBranch ||
       pr.head?.repo?.full_name !== plan.repository || pr.base?.repo?.full_name !== plan.repository ||
       !SHA_PATTERN.test(pr.head?.sha || '') || pr.base?.sha !== plan.baseSha ||
@@ -208,7 +213,7 @@ export async function createOrReuseDraftMaintenancePr(plan, api, { createDraft =
     const pr = prs[0];
     if (!pr || pr.head?.ref !== plan.branch || pr.base?.ref !== plan.baseBranch ||
         pr.head?.repo?.full_name !== plan.repository || pr.base?.repo?.full_name !== plan.repository ||
-        !SHA_PATTERN.test(pr.head?.sha || '') || typeof pr.node_id !== 'string' ||
+        !isTrustedMaintenanceAuthor(pr.user) || !SHA_PATTERN.test(pr.head?.sha || '') || typeof pr.node_id !== 'string' ||
         !pr.node_id || typeof pr.html_url !== 'string') {
       throw new Error('GitHub returned an unexpected maintenance pull request.');
     }
@@ -235,7 +240,8 @@ export async function createOrReuseDraftMaintenancePr(plan, api, { createDraft =
     const currentPr = await findExisting();
     const currentBranch = await api.getBranch(plan.branch);
     if (!currentPr || currentPr.closed || !currentBranch || currentBranch.sha !== branch.sha ||
-        currentPr.node_id !== pr.node_id || currentPr.head.sha !== branch.sha || currentPr.base.sha !== plan.baseSha) {
+        currentPr.node_id !== pr.node_id || currentPr.user.id !== pr.user.id ||
+        currentPr.head.sha !== branch.sha || currentPr.base.sha !== plan.baseSha) {
       throw new Error('Existing maintenance pull request changed during verification.');
     }
     await assertBaseCurrent();
@@ -249,10 +255,14 @@ export async function createOrReuseDraftMaintenancePr(plan, api, { createDraft =
   if (typeof api.listOpenMaintenance !== 'function') throw new Error('Missing maintenance review check.');
   const pending = await api.listOpenMaintenance(plan.baseBranch);
   if (!Array.isArray(pending) || pending.length >= 100) throw new Error('Open review list is incomplete.');
-  if (pending.some(pr => pr?.state === 'open' && pr.base?.ref === plan.baseBranch &&
-      pr.head?.repo?.full_name === plan.repository && pr.user?.id === 41898282 &&
-      pr.user?.login === 'github-actions[bot]' &&
-      new RegExp('^codex/' + plan.kind + '-[a-f0-9]{12}-[a-f0-9]{12}$').test(pr.head.ref))) {
+  const branchPattern = new RegExp('^codex/' + plan.kind + '-[a-f0-9]{12}-[a-f0-9]{12}$');
+  const matching = pending.filter(pr => pr?.state === 'open' && pr.base?.ref === plan.baseBranch &&
+    pr.base?.repo?.full_name === plan.repository && pr.head?.repo?.full_name === plan.repository &&
+    branchPattern.test(pr.head.ref || ''));
+  if (matching.some(pr => !isTrustedMaintenanceAuthor(pr.user))) {
+    throw new Error('Open maintenance review has an untrusted author.');
+  }
+  if (matching.length) {
     return { status: 'pending-review', pullRequest: null };
   }
 
@@ -349,6 +359,10 @@ export function createMaintenanceGithubApi({ repository, token, fetchImpl = glob
   }
 
   return {
+    async listOpenMaintenance(base) {
+      if (base !== SOURCE_BRANCH) throw new Error('Maintenance review base is invalid.');
+      return request('/pulls?state=open&base=' + encodeURIComponent(base) + '&per_page=100&page=1');
+    },
     async listPullRequests(branch, base) {
       const owner = SOURCE_REPOSITORY.split('/')[0];
       const endpoint = '/pulls?state=all&head=' + encodeURIComponent(owner + ':' + branch) +
@@ -409,9 +423,6 @@ export function createMaintenanceGithubApi({ repository, token, fetchImpl = glob
         throw new Error('GitHub created an unexpected maintenance branch.');
       }
       return { sha: commit.sha.toLowerCase() };
-    },
-    async createDraftPullRequest(payload) {
-      return request('/pulls', { method: 'POST', body: payload });
     },
   };
 }

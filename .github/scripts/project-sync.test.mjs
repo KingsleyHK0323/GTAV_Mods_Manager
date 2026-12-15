@@ -110,16 +110,13 @@ test('wrong source, caller, number and unmerged or off-branch PRs cannot reach p
   }
 });
 
-test('native issue and merged PR events reconcile the approved field and do not repeat writes', async () => {
+test('issue events and manual merged PR verification reconcile without repeated writes', async () => {
   for (const kind of ['issue', 'merged-pr']) {
     const f = fixture(kind, 'sync');
-    delete f.event.inputs;
     if (kind === 'issue') {
+      delete f.event.inputs;
       f.env.GITHUB_EVENT_NAME = 'issues';
       Object.assign(f.event, { issue: f.issue, action: 'opened' });
-    } else {
-      f.env.GITHUB_EVENT_NAME = 'pull_request_target';
-      Object.assign(f.event, { pull_request: f.pull, action: 'closed' });
     }
     const result = await reconcileProject(f);
     assert.equal(result.writes, 2);
@@ -130,6 +127,15 @@ test('native issue and merged PR events reconcile the approved field and do not 
     assert.equal((await reconcileProject(f)).writes, 0);
     assert.equal(f.writes.length, 2);
   }
+});
+
+test('rejects pull_request_target before accessing the board', async () => {
+  const f = fixture('merged-pr', 'sync');
+  f.env.GITHUB_EVENT_NAME = 'pull_request_target';
+  Object.assign(f.event, { pull_request: f.pull, action: 'closed' });
+  await assert.rejects(reconcileProject(f), /Unsupported project event/);
+  assert.equal(f.reads(), 0);
+  assert.deepEqual(f.writes, []);
 });
 
 test('the shared project implementation rechecks field identity and the current checkout before writing', async () => {

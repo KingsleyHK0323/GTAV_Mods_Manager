@@ -80,6 +80,106 @@ async function digest(file, algorithm, encoding) {
   return hash.digest(encoding);
 }
 
+const IMAGE_TYPES = [
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+];
+const INDEX_TYPES = [
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+];
+const CONFIG_TYPES = [
+  'application/vnd.oci.image.config.v1+json',
+  'application/vnd.docker.container.image.v1+json',
+];
+const LAYER_TYPE = /^application\/vnd\.(?:oci\.image\.layer\.v1\.tar(?:\+gzip|\+zstd)?|docker\.image\.rootfs\.diff\.tar(?:\.gzip)?)$/;
+const BLOB = /^blobs\/sha256\/([0-9a-f]{64})$/;
+const MAX_METADATA = 4 * 1024 * 1024;
+const sha256 = data => 'sha256:' + createHash('sha256').update(data).digest('hex');
+
+function validDescriptor(item) {
+  return DIGEST.test(item?.digest) && Number.isSafeInteger(item.size) && item.size > 0 &&
+    item.urls === undefined && item.data === undefined;
+}
+
+function validManifest(manifest) {
+  return manifest?.schemaVersion === 2 && IMAGE_TYPES.includes(manifest.mediaType) &&
+    !manifest.manifests && validDescriptor(manifest.config) && CONFIG_TYPES.includes(manifest.config.mediaType) &&
+    Array.isArray(manifest.layers) && manifest.layers.length > 0 &&
+    manifest.layers.every(layer => validDescriptor(layer) && LAYER_TYPE.test(layer.mediaType));
+}
+
+// Inspect metadata on stdout only. No archive paths are extracted to the host.
+function readTar(member) {
+  const args = member === undefined ? ['--list'] : ['--extract', '--to-stdout', '--no-recursion'];
+  args.push('--file', 'audit.tar', '--quoting-style=escape');
+  if (member !== undefined) args.push('--', member);
+  return execFileSync('tar', args, { maxBuffer: MAX_METADATA, timeout: 60_000, env: { PATH: process.env.PATH } });
+}
+
+function verifySavedIndex(read, configDigest, configSize, layers) {
+  let index = JSON.parse(read('index.json'));
+  for (let depth = 0; depth < 3; depth++) {
+    requireValue(index?.schemaVersion === 2 && Array.isArray(index.manifests) && index.manifests.length === 1,
+      'Expected a single saved image descriptor.');
+    const ref = index.manifests[0];
+    requireValue(validDescriptor(ref) && (!ref.platform ||
+      (ref.platform.os === 'linux' && ref.platform.architecture === 'amd64')), 'Unexpected saved platform.');
+    const bytes = read('blobs/sha256/' + ref.digest.slice(7));
+    requireValue(bytes.length === ref.size && sha256(bytes) === ref.digest, 'Saved descriptor digest mismatch.');
+    index = JSON.parse(bytes);
+    if (INDEX_TYPES.includes(ref.mediaType)) continue;
+    requireValue(IMAGE_TYPES.includes(ref.mediaType) && validManifest(index) && index.mediaType === ref.mediaType &&
+      index.config.digest === configDigest && index.config.size === configSize && index.layers.length === layers.length &&
+      index.layers.every((layer, i) => layers[i] === 'blobs/sha256/' + layer.digest.slice(7)),
+    'Saved image manifest does not match the selected image.');
+    return;
+  }
+  throw new Error('Saved image has excessive index nesting.');
+}
+
+// Docker's local image ID can identify a manifest or index on a containerd-backed host.
+// Use the raw saved config bytes, including their original serialization, on both hosts.
+export function savedImageIdentity(version, commit, reader = readTar) {
+  requireValue(STABLE.test(version) && /^[a-f0-9]{40}$/.test(commit), 'Invalid saved image context.');
+  const members = reader().toString('utf8').trimEnd().split('\n');
+  const files = new Set(members);
+  requireValue(files.size === members.length && files.has('manifest.json') &&
+    members.every(name => ['manifest.json', 'index.json', 'oci-layout', 'repositories', 'blobs/', 'blobs/sha256/'].includes(name) ||
+      BLOB.test(name) || /^[a-f0-9]{64}(?:\.json|\/(?:json|VERSION|layer\.tar)?)$/.test(name)),
+  'Duplicate, missing or unexpected Docker archive member.');
+  const read = name => {
+    requireValue(files.has(name), 'Docker archive metadata is missing.');
+    const bytes = reader(name);
+    requireValue(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= MAX_METADATA, 'Invalid Docker metadata size.');
+    return bytes;
+  };
+  const manifest = JSON.parse(read('manifest.json'));
+  requireValue(Array.isArray(manifest) && manifest.length === 1, 'Expected exactly one saved image.');
+  const item = manifest[0];
+  const image = 'ghcr.io/' + IMAGE + ':' + version;
+  requireValue(Array.isArray(item?.RepoTags) && item.RepoTags.length === 1 && item.RepoTags[0] === image &&
+    Array.isArray(item.Layers) && item.Layers.length > 0 && item.Layers.every(name => files.has(name) &&
+      (BLOB.test(name) || /^[a-f0-9]{64}\/layer\.tar$/.test(name))), 'Unexpected image tag or layer list.');
+  const id = BLOB.exec(item.Config)?.[1] ?? /^([0-9a-f]{64})\.json$/.exec(item.Config)?.[1];
+  requireValue(id && !item.Layers.includes(item.Config), 'Invalid saved config path.');
+  const bytes = read(item.Config);
+  const configDigest = sha256(bytes);
+  requireValue(configDigest === 'sha256:' + id, 'Saved config digest mismatch.');
+  const config = JSON.parse(bytes);
+  const labels = config?.config?.Labels;
+  requireValue(config?.os === 'linux' && config.architecture === 'amd64' &&
+    labels?.['org.opencontainers.image.source'] === 'https://github.com/' + REPO &&
+    labels['org.opencontainers.image.version'] === version && labels['org.opencontainers.image.revision'] === commit &&
+    config.config.User === 'node' && JSON.stringify(config.config.Entrypoint) ===
+      '["node","/opt/gtavmm-release-assets/bin/gtavmm-release-assets.mjs"]' &&
+    config.rootfs?.type === 'layers' && Array.isArray(config.rootfs.diff_ids) &&
+    config.rootfs.diff_ids.length === item.Layers.length && config.rootfs.diff_ids.every(id => DIGEST.test(id)),
+  'Saved image platform, source, entry point or layers do not match.');
+  if (files.has('index.json')) verifySavedIndex(read, configDigest, bytes.length, item.Layers);
+  return { image, configDigest, configSize: bytes.length, layerCount: item.Layers.length };
+}
+
 function get(url, authorization, accept = 'application/json') {
   return fetch(url, {
     headers: { authorization, accept }, redirect: 'error', signal: AbortSignal.timeout(20_000),
@@ -88,7 +188,7 @@ function get(url, authorization, accept = 'application/json') {
 
 export async function inspectNpm(version, token, request = get) {
   const auth = 'Bearer ' + token;
-  const response = await request(NPM + '/' + NAME.replace('/', '%2f'), auth);
+  const response = await request(NPM + '/' + NAME.replaceAll('/', '%2f'), auth);
   if (response.status === 404) return null;
   requireValue(response.status === 200, 'GitHub Packages metadata is unavailable.');
   const metadata = await response.json();
@@ -97,7 +197,11 @@ export async function inspectNpm(version, token, request = get) {
   if (!Object.hasOwn(metadata.versions, version)) return null;
   const record = metadata.versions[version];
   requireValue(record?.name === NAME && record.version === version && record.dist, 'Unexpected registry version.');
-  if (/^sha512-[A-Za-z0-9+/]{86}==$/.test(record.dist.integrity)) return record.dist.integrity;
+  if (record.dist.integrity !== undefined) {
+    requireValue(typeof record.dist.integrity === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(record.dist.integrity),
+      'Invalid npm SHA-512 integrity value.');
+    return record.dist.integrity;
+  }
   // Some registries omit SRI. Only request an authenticated archive from the same registry.
   const url = new URL(record.dist.tarball);
   requireValue(url.origin === NPM && !url.username && !url.password && url.pathname.startsWith('/download/'),
@@ -114,37 +218,47 @@ export async function inspectNpm(version, token, request = get) {
   return 'sha512-' + hash.digest('base64');
 }
 
+async function explicitGhcrAbsence(response) {
+  if (response.status !== 404) return false;
+  const body = await response.json();
+  requireValue(Array.isArray(body?.errors) && body.errors.length > 0 &&
+    body.errors.every(item => ['NAME_UNKNOWN', 'MANIFEST_UNKNOWN'].includes(item?.code)), 'Ambiguous GHCR lookup.');
+  return true;
+}
+
 export async function inspectGhcr(version, token, actor, request = get) {
+  requireValue(STABLE.test(version) && token && actor, 'Missing GHCR read context.');
   const auth = 'Basic ' + Buffer.from(actor + ':' + token).toString('base64');
   const grant = await request('https://ghcr.io/token?service=ghcr.io&scope=repository:' + IMAGE + ':pull', auth);
+  if (await explicitGhcrAbsence(grant)) return null;
   requireValue(grant.status === 200, 'GHCR read authorization failed.');
   const { token: bearer } = await grant.json();
   requireValue(typeof bearer === 'string' && bearer.length > 0, 'GHCR did not supply a registry token.');
   const response = await request('https://ghcr.io/v2/' + IMAGE + '/manifests/' + version, 'Bearer ' + bearer,
-    'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json');
-  if (response.status === 404) {
-    const { errors } = await response.json();
-    requireValue(Array.isArray(errors) && errors.length > 0 &&
-      errors.every(item => ['NAME_UNKNOWN', 'MANIFEST_UNKNOWN'].includes(item.code)), 'Ambiguous GHCR lookup.');
-    return null;
-  }
+    IMAGE_TYPES.join(', '));
+  if (await explicitGhcrAbsence(response)) return null;
   requireValue(response.status === 200, 'Cannot check the GHCR tag.');
   const bytes = Buffer.from(await response.arrayBuffer());
-  const sum = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  const manifestDigest = sha256(bytes);
   const manifest = JSON.parse(bytes.toString('utf8'));
-  requireValue(response.headers.get('docker-content-digest') === sum && manifest.schemaVersion === 2 &&
-    DIGEST.test(manifest.config?.digest) && Array.isArray(manifest.layers), 'Unexpected GHCR image manifest.');
-  return manifest.config.digest;
+  requireValue(bytes.length <= MAX_METADATA && response.headers.get('docker-content-digest') === manifestDigest &&
+    validManifest(manifest), 'Unexpected GHCR image manifest.');
+  return { manifestDigest, configDigest: manifest.config.digest,
+    configSize: manifest.config.size, layerCount: manifest.layers.length };
 }
 
 export async function publishOnce({ expected, inspect, recheck, write, wait = delay }) {
   requireValue(typeof expected === 'string' && expected.length > 0, 'Missing publication identity.');
-  const current = await inspect();
-  if (current !== null) {
+  const verifyExisting = async () => {
+    const current = await inspect();
+    if (current === null) return false;
     requireValue(current === expected, 'Version already exists with different content. Choose a new version.');
-    return 'existing version verified';
-  }
+    return true;
+  };
+  if (await verifyExisting()) return 'existing version verified';
   await recheck();
+  // Check again after source lookup and login. External writers still require separate access controls.
+  if (await verifyExisting()) return 'existing version verified';
   await write();
   for (const ms of [0, 2000, 5000, 10000, 20000]) {
     if (ms) await wait(ms);
@@ -166,25 +280,36 @@ export async function publishArtifact(env) {
   const file = target === 'npm' ? 'audit.tgz' : 'audit.tar';
   const sum = await digest(file, 'sha256', 'hex');
   requireValue(sum === env.ARCHIVE_SHA256, 'Transferred archive checksum mismatch.');
-  const recheck = () => verifyRemoteSource(env);
-  recheck();
-  let expected, inspect, write;
+  verifyRemoteSource(env);
+  let expected, inspect, write, remote, authorize;
   if (target === 'npm') {
     expected = 'sha512-' + await digest(file, 'sha512', 'base64');
     inspect = () => inspectNpm(version, token);
     write = () => execFileSync('npm', ['publish', file, '--ignore-scripts', '--registry', NPM],
       { stdio: 'inherit', env: { ...process.env, NODE_AUTH_TOKEN: token } });
   } else {
-    const image = 'ghcr.io/' + IMAGE + ':' + version;
-    execFileSync('docker', ['load', '--input', file], { stdio: 'inherit' });
-    expected = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { encoding: 'utf8' }).trim();
-    requireValue(DIGEST.test(expected) && expected === env.IMAGE_ID, 'Container ID mismatch.');
-    inspect = () => inspectGhcr(version, token, actor);
-    write = () => {
-      execFileSync('docker', ['login', 'ghcr.io', '--username', actor, '--password-stdin'], { input: token + '\n' });
-      execFileSync('docker', ['push', image], { stdio: 'inherit' });
+    const saved = savedImageIdentity(version, env.GITHUB_SHA);
+    expected = saved.configDigest;
+    requireValue(expected === env.CONFIG_DIGEST, 'Transferred image configuration mismatch.');
+    inspect = async () => {
+      remote = await inspectGhcr(version, token, actor);
+      if (!remote) return null;
+      requireValue(remote.configSize === saved.configSize && remote.layerCount === saved.layerCount,
+        'Registry image configuration size or layer count mismatch.');
+      return remote.configDigest;
     };
+    authorize = () => {
+      execFileSync('docker', ['load', '--input', file], { stdio: 'inherit' });
+      execFileSync('docker', ['login', 'ghcr.io', '--username', actor, '--password-stdin'], { input: token + '\n' });
+    };
+    write = () => execFileSync('docker', ['push', '--platform', 'linux/amd64', saved.image], { stdio: 'inherit' });
   }
+  const recheck = () => {
+    authorize?.();
+    verifyRemoteSource(env);
+  };
   const status = await publishOnce({ expected, inspect, recheck, write });
-  return target + ' ' + version + ' at ' + env.GITHUB_SHA + ' — ' + status + ' (' + expected + ')';
+  const evidence = target === 'npm' ? 'npm SHA-512 integrity = ' + expected :
+    'registry manifest digest = ' + remote.manifestDigest + ', config digest = ' + remote.configDigest;
+  return target + ' ' + version + ' at ' + env.GITHUB_SHA + ' — ' + status + ' (' + evidence + ')';
 }

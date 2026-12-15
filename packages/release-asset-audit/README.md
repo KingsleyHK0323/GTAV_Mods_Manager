@@ -18,6 +18,7 @@ The first command writes a version 1 JSON manifest to standard output. The secon
 A match establishes consistency with the supplied manifest. Artifact provenance, installer behavior, platform compatibility and signature verification require separate checks.
 
 ## Publication controls
+<!-- OpenAI-Codex_Wiki & Documentation Writer -->
 
 [Release asset audit packages](../../.github/workflows/publish-release-audit.yml) targets only `@kingsleyhk0323/gtavmm-release-assets` on GitHub Packages and `ghcr.io/kingsleyhk0323/gtavmm-release-assets` on GHCR. The [earlier example](../../.github/examples/publish-private-release-audit.yml.example) remains unregistered. The workflow never creates a tag, edits a GitHub Release, builds the desktop application or changes package visibility.
 
@@ -41,7 +42,12 @@ An approved manual dispatch with `dry_run` set to `false` uses the same reviewed
 
 Only the temporary package manifest is publishable. The staged package includes the CLI, library, README and license. Registry jobs consume only the current run's archives and verify the publisher's pinned SHA-256 before granting it a token. A reviewed update to `review/publication.mjs` also requires both checksum pins in the workflow to be updated using LF line endings.
 
-Each destination checks its version before writing and reads it back afterward. Matching npm archive SHA-512 or GHCR image configuration SHA-256 values skip the write. A mismatch stops publication. The workflow serializes its own runs. Restrict other writers to prevent an external push racing the GHCR tag check. If a destination fails, inspect the job summary and registry before retrying. Disable the master switch to suspend new publications. Consumers can pin a previously verified package version or image digest. Withdrawals and registry policy changes require separate approval.
+The publisher checks for an existing version, rechecks before writing and reads back each new version. If the existing content matches, the publisher skips the write. A mismatch stops publication.
+
+- For **GitHub Packages**, the publisher compares the staged npm archive's SHA-512 with the scoped package's integrity metadata. If the registry omits that field, the publisher hashes the tarball from the same registry.
+- For **GHCR**, the publisher hashes the raw `linux/amd64` configuration from `docker save` with SHA-256. It verifies the registry manifest digest and checks the configuration digest, configuration size and layer count. Pin the image by its manifest digest.
+
+The workflow serializes its own runs. Restrict other writers to prevent an external push racing the GHCR tag check. If a destination fails, inspect the job summary and registry before retrying. Disable the master switch to suspend new publications. Consumers can pin a previously verified package version or image digest. Withdrawals and registry policy changes require separate approval.
 
 ## License
 

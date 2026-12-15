@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   assertReadmeMarkerScope,
   buildMaintenancePlan,
+  createMaintenanceGithubApi,
   createOrReuseDraftMaintenancePr,
   isTrustedWritebackContext,
 } from './maintenance-automation.mjs';
@@ -63,6 +64,7 @@ function makeReuseApi(plan, overrides = {}) {
     node_id: 'PR_node_121',
     state: 'open',
     draft: true,
+    user: { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
     head: { ref: plan.branch, sha: headSha, repo: { full_name: repository } },
     base: { ref: 'Source_Code', sha: plan.baseSha, repo: { full_name: repository } },
     html_url: 'https://github.com/KingsleyHK0323/GTAV_Mods_Manager/pull/121',
@@ -283,8 +285,8 @@ test('draft creation verifies the returned head and reads back the same open dra
 
 test('an outstanding bot review of the same kind prevents duplicate PRs across base changes', async () => {
   const plan = makePlan();
-  const open = { state: 'open', base: { ref: 'Source_Code' },
-    user: { login: 'github-actions[bot]', id: 41898282 },
+  const open = { state: 'open', base: { ref: 'Source_Code', repo: { full_name: repository } },
+    user: { login: 'github-actions[bot]', id: 41898282, type: 'Bot' },
     head: { ref: 'codex/' + plan.kind + '-abcde1234567-123456789abc', repo: { full_name: repository } } };
   const api = makeReuseApi(plan, { pullRequests: () => [], pending: [open] });
   assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'pending-review');
@@ -294,6 +296,42 @@ test('an outstanding bot review of the same kind prevents duplicate PRs across b
   assert.equal(incomplete.createdBranches + incomplete.createdPullRequests, 0);
 });
 
+test('reuses verified owner and bot reviews after they become ready without writes', async () => {
+  const plan = makePlan();
+  for (const user of [
+    { id: 157894869, login: 'KingsleyHK0323', type: 'User' },
+    { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
+  ]) {
+    const api = makeReuseApi(plan, { pullRequests: (_count, pr) => [{ ...structuredClone(pr), draft: false, user }] });
+    assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'reused');
+    assert.equal(api.createdBranches + api.createdPullRequests, 0);
+    const altered = makeReuseApi(plan, { branchBlobSha: 'f'.repeat(40),
+      pullRequests: (_count, pr) => [{ ...structuredClone(pr), draft: false, user }] });
+    await assert.rejects(createOrReuseDraftMaintenancePr(plan, altered), /content does not match/);
+  }
+});
+
+test('cross-base owner reviews pause new branches and spoofed authors are rejected', async () => {
+  const plan = makePlan();
+  const pending = { state: 'open', draft: false, base: { ref: 'Source_Code', repo: { full_name: repository } },
+    head: { ref: 'codex/rustfmt-abcde1234567-123456789abc', repo: { full_name: repository } },
+    user: { id: 157894869, login: 'KingsleyHK0323', type: 'User' } };
+  const api = makeReuseApi(plan, { pullRequests: () => [], pending: [pending] });
+  assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'pending-review');
+  assert.equal(api.createdBranches + api.createdPullRequests, 0);
+  for (const user of [
+    { ...pending.user, id: 123 }, { ...pending.user, login: 'someone-else' },
+    { ...pending.user, type: 'Bot' }, { id: 123, login: 'github-actions[bot]', type: 'Bot' },
+  ]) {
+    const spoofed = makeReuseApi(plan, { pullRequests: () => [], pending: [{ ...pending, user }] });
+    await assert.rejects(createOrReuseDraftMaintenancePr(plan, spoofed), /untrusted author/);
+    assert.equal(spoofed.createdBranches + spoofed.createdPullRequests, 0);
+    const sameBranch = makeReuseApi(plan, { pullRequests: (_count, pr) => [{ ...structuredClone(pr), user }] });
+    await assert.rejects(createOrReuseDraftMaintenancePr(plan, sameBranch), /unexpected maintenance pull request/);
+    assert.equal(sameBranch.createdBranches + sameBranch.createdPullRequests, 0);
+  }
+});
+
 test('hosted maintenance verifies the branch without any permission to create or approve PRs', async () => {
   const plan = makePlan();
   const api = makeReuseApi(plan, { pullRequests: () => [] });
@@ -301,4 +339,58 @@ test('hosted maintenance verifies the branch without any permission to create or
   const result = await createOrReuseDraftMaintenancePr(plan, api);
   assert.deepEqual(result, { status: 'branch-ready', branch: plan.branch, sha: headSha, pullRequest: null });
   assert.equal(api.createdPullRequests, 0);
+});
+
+test('the real API adapter creates and verifies both first branches and reuses them without PR writes', async () => {
+  const readmeBefore = '<!-- gtavmm-latest-release:start -->\nold\n<!-- gtavmm-latest-release:end -->\n';
+  const readmeAfter = readmeBefore.replace('old', 'new');
+  const plans = [makePlan(), makePlan({ kind: 'readme-release',
+    files: [{ path: 'README.md', content: readmeAfter }], trackedRustPaths: [],
+    readmeBefore, expectedReadmeAfter: readmeAfter,
+  })];
+  for (const plan of plans) {
+    const requests = [];
+    let branchExists = false;
+    const baseTree = 'c'.repeat(40);
+    const nextTree = 'd'.repeat(40);
+    const fetchImpl = async (url, options) => {
+      const parsed = new URL(url);
+      const route = decodeURIComponent(parsed.pathname.replace('/repos/' + repository, ''));
+      const method = options.method;
+      const body = options.body ? JSON.parse(options.body) : undefined;
+      requests.push({ route, method, body, query: parsed.searchParams });
+      let result;
+      if (method === 'GET' && route === '/pulls') result = [];
+      else if (method === 'GET' && route === '/git/ref/heads/Source_Code') {
+        result = { ref: 'refs/heads/Source_Code', object: { sha: baseSha } };
+      } else if (method === 'GET' && route === '/git/ref/heads/' + plan.branch) {
+        if (!branchExists) return { status: 404 };
+        result = { ref: 'refs/heads/' + plan.branch, object: { sha: headSha } };
+      } else if (method === 'GET' && route === '/git/commits/' + baseSha) result = { sha: baseSha, tree: { sha: baseTree } };
+      else if (method === 'GET' && route === '/git/commits/' + headSha) {
+        result = { sha: headSha, tree: { sha: nextTree }, parents: [{ sha: baseSha }] };
+      } else if (method === 'GET' && route === '/git/trees/' + baseTree) {
+        result = { tree: [{ path: plan.files[0].path, mode: '100644', type: 'blob', sha: 'e'.repeat(40) }] };
+      } else if (method === 'GET' && route === '/git/trees/' + nextTree) {
+        result = { tree: [{ path: plan.files[0].path, mode: '100644', type: 'blob', sha: blobSha(plan.files[0].content) }] };
+      } else if (method === 'POST' && route === '/git/blobs') result = { sha: blobSha(body.content) };
+      else if (method === 'POST' && route === '/git/trees') result = { sha: nextTree };
+      else if (method === 'POST' && route === '/git/commits') result = { sha: headSha };
+      else if (method === 'POST' && route === '/git/refs') {
+        branchExists = true;
+        result = { ref: body.ref, object: { sha: body.sha } };
+      } else assert.fail('Unexpected API request: ' + method + ' ' + route);
+      return { status: 200, async text() { return JSON.stringify(result); } };
+    };
+    const api = createMaintenanceGithubApi({ repository, token: 'offline-fixture', fetchImpl });
+    assert.equal(api.createDraftPullRequest, undefined);
+    assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'branch-ready');
+    const writes = requests.filter(request => request.method !== 'GET');
+    assert.deepEqual(writes.map(request => request.route), ['/git/blobs', '/git/trees', '/git/commits', '/git/refs']);
+    assert.equal(writes[1].body.tree[0].path, plan.files[0].path);
+    assert.equal(writes[3].body.ref, 'refs/heads/' + plan.branch);
+    assert.ok(requests.some(request => request.route === '/pulls' && request.query.get('state') === 'open'));
+    assert.equal((await createOrReuseDraftMaintenancePr(plan, api)).status, 'branch-ready');
+    assert.equal(requests.filter(request => request.method !== 'GET').length, 4);
+  }
 });

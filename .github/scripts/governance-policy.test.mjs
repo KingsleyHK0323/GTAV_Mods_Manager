@@ -1,4 +1,4 @@
-// OpenAI-Codex_CICD
+// OpenAI-Codex_CICD, OpenAI-Codex_QA
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
@@ -203,8 +203,29 @@ test('dispatch templates gate both sides and share the stable payload contract',
 });
 
 test('project template pins the trusted branch and requires every board field and both switches', async () => {
-  const text = await read('examples/community-project-sync.yml.example');
-  assert.match(text, /github\.event\.pull_request\.merged == true/);
+  const text = (await read('examples/community-project-sync.yml.example')).replaceAll('\r\n', '\n');
+  const events = text.split('\non:\n')[1].split('\npermissions:')[0];
+  assert.deepEqual([...events.matchAll(/^  ([\w-]+):/gm)].map(match => match[1]), ['issues', 'workflow_dispatch']);
+  assert.match(events, /^  issues:\n    types: \[opened, reopened, closed\]\n  workflow_dispatch:\n/);
+  assert.match(events, /default: issue\n        options: \[issue, merged-pr\]/);
+  assert.match(events, /default: verify\n        options: \[verify, sync\]/);
+  assert.doesNotMatch(text, /pull_request_target|workflow_run|github\.event\.pull_request/);
+  const gate = text.split('\n    if: >-\n')[1].split('\n    runs-on:')[0].trim().replace(/\s+/g, ' ');
+  assert.ok(gate.includes("((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/Source_Code' && " +
+    "github.actor == 'KingsleyHK0323' && github.triggering_actor == 'KingsleyHK0323' && " +
+    "(inputs.mode == 'verify' || inputs.mode == 'sync')) || github.event_name == 'issues') && " +
+    "((github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || (vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && "));
+  assert.match(text, /^        if: github\.event_name != 'workflow_dispatch' \|\| inputs\.mode == 'sync'$/m);
+  // The only PR route is an owner-selected number. Always verify the live merge and target before project access.
+  const project = await read('scripts/project-sync.mjs');
+  const source = await read('scripts/release-dispatch/source-policy.mjs');
+  assert.match(source, /export const BRANCH = 'Source_Code'/);
+  assert.match(project, /function selectItem\(event, env\) \{\s+checkSource\(event, env\)/);
+  assert.match(project, /if \(env\.GITHUB_EVENT_NAME === 'workflow_dispatch'\) \{[^]*?!\['issue', 'merged-pr'\]\.includes\(kind\) \|\| !\['verify', 'sync'\]\.includes\(mode\)/);
+  const merged = project.match(/function mergedHere\(pull\) \{[^]*?\n\}/)?.[0];
+  assert.ok(merged);
+  assert.match(merged, /pull\?\.merged === true && pull\.state === 'closed' && typeof pull\.merged_at === 'string' &&\s+Number\.isFinite\(Date\.parse\(pull\.merged_at\)\) && pull\.base\?\.ref === BRANCH &&\s+pull\.base\.repo\?\.full_name === SOURCE_REPOSITORY && pull\.base\.repo\.id === SOURCE_ID/);
+  assert.match(project, /const pull = await client\.getPullRequest\(n\);\s+if \(pull\?\.number !== n \|\| !mergedHere\(pull\)/);
   assert.match(text, /ref: refs\/heads\/Source_Code/);
   assert.match(text, /environment: project-sync/);
   assert.match(text, /node \.github\/scripts\/project-sync\.mjs/);

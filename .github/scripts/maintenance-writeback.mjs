@@ -123,7 +123,7 @@ async function main() {
     ? 'Verified branch `' + result.branch + '` at `' + result.sha + '`. [Compare changes](https://github.com/' +
       plan.repository + '/compare/' + plan.baseBranch + '...' + result.branch + '?expand=1)'
     : result.status === 'reused'
-      ? 'Verified the existing draft maintenance PR at ' + result.pullRequest.html_url
+      ? 'Verified the existing maintenance PR at ' + result.pullRequest.html_url
       : 'A previous review exists. No new maintenance branch was requested.';
   console.log(message);
   if (process.env.GITHUB_STEP_SUMMARY && path.isAbsolute(process.env.GITHUB_STEP_SUMMARY)) {

@@ -144,6 +144,14 @@ test('never overwrites a handwritten page or publishes unmarked output', async (
   }
 });
 
+test('rejects malformed generated whitespace before cloning or staging', async () => {
+  for (const generated of [generatedPage + '\n', marker + 'Text with trailing spaces  \n', marker + 'CRLF\r\n']) {
+    const { run, steps } = wikiFixture({ generated });
+    await assert.rejects(run(), /invalid whitespace/);
+    assert.deepEqual(steps, ['source']);
+  }
+});
+
 test('rejects unprotected pushes and untrusted events before inspecting Git', async () => {
   for (const options of [{ eventName: 'push', refProtected: 'false' }, { eventName: 'pull_request_target' }]) {
     const { run, steps } = wikiFixture(options);

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { normalizeGeneratedMarkdown } from './generate-api-docs.mjs';
 
 const REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
 const SOURCE_REF = 'refs/heads/Source_Code';
@@ -120,6 +121,10 @@ export async function syncWikiApiDocs({ env = process.env, execFileSyncImpl = ex
   const generated = await readFile(apiFile);
   if (generated.length > MAX_PAGE_BYTES || generated.includes(0) || !generated.toString('utf8').startsWith(MARKER)) {
     throw new Error('Generated API reference content or marker is invalid.');
+  }
+  const generatedText = generated.toString('utf8');
+  if (normalizeGeneratedMarkdown(generatedText) !== generatedText) {
+    throw new Error('Generated API reference has invalid whitespace.');
   }
   await mkdir(workRoot, { recursive: false });
 

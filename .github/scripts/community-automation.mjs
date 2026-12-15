@@ -1,11 +1,12 @@
-// OpenAI-Codex
+// OpenAI-Codex, OpenAI-Codex_QA
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { inspectIssue, planIntake } from './issue-intake.mjs';
+import { inspectIssue, needsInfoManagedMarker, planIntake, reminderMarker } from './issue-intake.mjs';
 
 export const welcomeMarker = '<!-- gtavmm-first-contribution -->';
 export const staleWarningMarker = '<!-- gtavmm-stale-warning:v1 -->';
 export const discussionCommand = '!gtavmm create-issue bug';
+const acceptancePrefix = '[Acceptance only]';
 
 const BOT_LOGIN = 'github-actions[bot]';
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -17,6 +18,8 @@ const PER_PAGE = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 const TRUSTED_REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
+const TRUSTED_REPOSITORY_ID = 1261155644;
+const TRUSTED_OWNER_ID = 157894869;
 const PATH_LABELS = ['rust', 'javascript', 'documentation', 'github_actions'];
 const PATH_PATTERNS = {
   rust: ['crates/**/*.rs'],
@@ -191,15 +194,36 @@ function recentUnreviewedActivity(events, comments, cutoff, warning) {
   return { blocked, latestAt };
 }
 
-function lastLabelChangeOwnedByBot(events, label) {
-  if (!Array.isArray(events)) return false;
-  const changes = events.filter(event => ['labeled', 'unlabeled'].includes(event?.event) &&
-    event.label?.name?.toLowerCase() === label.toLowerCase());
-  if (!changes.length || changes.some(event => timestamp(event.created_at) === null)) return false;
-  const latestAt = Math.max(...changes.map(event => timestamp(event.created_at)));
-  const latest = changes.filter(event => timestamp(event.created_at) === latestAt);
-  return latest.length === 1 && latest[0].event === 'labeled' &&
-    latest[0].actor?.login === BOT_LOGIN && latest[0].actor?.type === 'Bot';
+// A reminder records intent. Only an unambiguous timeline can prove label ownership.
+function needsInfoHistory(events) {
+  if (!Array.isArray(events)) return null;
+  const mutations = events.filter(event => ['labeled', 'unlabeled'].includes(event?.event));
+  if (mutations.some(event => typeof event.label?.name !== 'string' || !event.label.name)) return null;
+  const changes = mutations.filter(event => event.label.name.toLowerCase() === 'needs-info');
+  if (!changes.length) return { state: 'new' };
+  if (changes.some(event => timestamp(event.created_at) === null)) return null;
+  changes.sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
+  const botChange = (index, type) => {
+    const entry = changes[index];
+    return entry?.event === type && entry.actor?.login === BOT_LOGIN && entry.actor.type === 'Bot' && entry.actor.id === 41898282 &&
+      timestamp(entry.created_at) !== timestamp(changes[index + 1]?.created_at);
+  };
+  if (botChange(0, 'labeled')) return { state: 'added', addedAt: timestamp(changes[0].created_at) };
+  if (botChange(0, 'unlabeled') && botChange(1, 'labeled')) {
+    return { state: 'removed', addedAt: timestamp(changes[1].created_at), removedAt: timestamp(changes[0].created_at) };
+  }
+  return null;
+}
+
+function managedReminder(comment) {
+  return ownedBotComment(comment, reminderMarker) && comment.body.split(/\r?\n/).includes(needsInfoManagedMarker);
+}
+
+function verifiedNeedsInfoChange(history, reminder, expected) {
+  const created = timestamp(reminder?.created_at);
+  const updated = timestamp(reminder?.updated_at ?? reminder?.created_at);
+  return managedReminder(reminder) && created !== null && updated !== null && history?.state === expected &&
+    history.addedAt >= created && (expected === 'added' || history.removedAt >= updated);
 }
 
 export async function runIssueIntake(client, { enabled, issueNumber, eventType, sender }) {
@@ -215,17 +239,25 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
   if (!plan) return { status: 'no-change', writes: 0 };
 
   let writes = 0;
+  const pendingEvidence = () => ({ status: 'pending-needs-info-evidence', writes });
+  const history = async () => needsInfoHistory(await client.listIssueTimeline(issueNumber));
+  const original = comments.find(comment => ownedBotComment(comment, reminderMarker));
+  const canAdd = async () => {
+    const evidence = await history();
+    return managedReminder(original) ? verifiedNeedsInfoChange(evidence, original, 'removed')
+      : ['new', 'removed'].includes(evidence?.state);
+  };
   for (const label of plan.labelsToRemove) {
     const [latest, latestComments, latestLabels] = await Promise.all([
       client.getIssue(issueNumber), client.listIssueComments(issueNumber), client.listLabels(),
     ]);
     const latestPlan = planIntake(latest, latestComments, latestLabels);
-    const timeline = await client.listIssueTimeline(issueNumber);
-    if (stillEligible(latest) && lastLabelChangeOwnedByBot(timeline, label) && latestPlan?.labelsToRemove.includes(label) &&
-        labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
-      await client.removeIssueLabel(issueNumber, label);
-      writes++;
-    }
+    const reminder = latestComments.find(comment => comment.id === latestPlan?.reminder?.id);
+    if (!stillEligible(latest) || !latestPlan?.labelsToRemove.includes(label) ||
+        !labelNames(latest.labels).has(label.toLowerCase()) || !labelNames(latestLabels).has(label.toLowerCase()) ||
+        !verifiedNeedsInfoChange(await history(), reminder, 'added')) return pendingEvidence();
+    await client.removeIssueLabel(issueNumber, label);
+    writes++;
   }
 
   if (plan.reminder) {
@@ -236,10 +268,19 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
       const currentPlan = planIntake(latest, latestComments, latestLabels);
       if (currentPlan?.reminder) {
         const { id, body } = currentPlan.reminder;
+        const previous = latestComments.find(comment => comment.id === id);
+        if (currentPlan.labelsToAdd.includes('needs-info') && !await canAdd()) return pendingEvidence();
+        if (previous && !inspectIssue(latest.title, latest.body)?.missing.length) {
+          if (labelNames(latest.labels).has('needs-info')) return pendingEvidence();
+          const evidence = await history();
+          const canResolve = managedReminder(previous) ? verifiedNeedsInfoChange(evidence, previous, 'removed')
+            : ['new', 'removed'].includes(evidence?.state);
+          if (!canResolve) return pendingEvidence();
+        }
         if (id === null) {
           await client.createIssueComment(issueNumber, body);
           writes++;
-        } else if (currentPlan.reminder.body !== latestComments.find(comment => comment.id === id)?.body) {
+        } else if (body !== previous?.body) {
           await client.updateIssueComment(id, body);
           writes++;
         }
@@ -254,6 +295,7 @@ export async function runIssueIntake(client, { enabled, issueNumber, eventType, 
     const latestPlan = planIntake(latest, latestComments, latestLabels);
     if (stillEligible(latest) && latestPlan?.labelsToAdd.includes(label) &&
         !labelNames(latest.labels).has(label.toLowerCase()) && labelNames(latestLabels).has(label.toLowerCase())) {
+      if (label === 'needs-info' && !await canAdd()) return pendingEvidence();
       await client.addIssueLabel(issueNumber, label);
       writes++;
     }
@@ -268,11 +310,13 @@ export async function runFirstContribution(client, {
   sender,
   author,
   intakeEnabled = false,
+  verifyCurrent,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
-  if (!positiveInteger(issueNumber) || !['issues', 'pull_request_target'].includes(eventType) ||
+  if (!positiveInteger(issueNumber) || !['issues', 'workflow_run'].includes(eventType) ||
       !humanActor(sender) || !humanActor(author) ||
-      sender.id !== author?.id || sender.login !== author?.login) {
+      sender.id !== author?.id || sender.login !== author?.login ||
+      (eventType === 'workflow_run' && typeof verifyCurrent !== 'function')) {
     return { status: 'invalid-or-nonhuman-event', writes: 0 };
   }
   const history = await client.listAuthorIssueNumbers(author.login);
@@ -280,7 +324,7 @@ export async function runFirstContribution(client, {
     return { status: 'not-first-contribution', writes: 0 };
   }
   const issue = await client.getIssue(issueNumber);
-  const expectedPullRequest = eventType === 'pull_request_target';
+  const expectedPullRequest = eventType === 'workflow_run';
   if (issue.number !== issueNumber || issue.state !== 'open' || Boolean(issue.pull_request) !== expectedPullRequest ||
       !humanActor(issue.user) || issue.user.id !== author.id || issue.user.login !== author.login) {
     return { status: 'stale-event', writes: 0 };
@@ -305,14 +349,15 @@ export async function runFirstContribution(client, {
   const message = expectedPullRequest
     ? 'Thanks for your first contribution. Please describe the user-visible change and which checks you ran.'
     : 'Thanks for your first report. For bugs, include the app version, Windows version and steps to reproduce.';
+  if (expectedPullRequest && !(await verifyCurrent())) return { status: 'changed-before-write', writes: 0 };
   await client.createIssueComment(issueNumber, `${welcomeMarker}\n${message}`);
   return { status: 'welcomed', writes: 1 };
 }
 
-export async function runPathLabels(client, { enabled, eventType, event, configText }) {
+export async function runPathLabels(client, { enabled, eventType, event, configText, verifyCurrent }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   const original = event?.pull_request;
-  if (eventType !== 'pull_request_target' || !['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(event?.action) ||
+  if (eventType !== 'workflow_run' || event?.action !== 'completed' || typeof verifyCurrent !== 'function' ||
       !humanActor(event?.sender) || !humanActor(original?.user) || !positiveInteger(original?.number) ||
       !SHA_PATTERN.test(original?.head?.sha ?? '') || !SHA_PATTERN.test(original?.base?.sha ?? '') ||
       original.base.ref !== 'Source_Code') return { status: 'invalid-event', writes: 0 };
@@ -340,10 +385,65 @@ export async function runPathLabels(client, { enabled, eventType, event, configT
     if (!matches(current) || current.changed_files !== latest.changed_files ||
         requiredLabels.some(name => !labelNames(currentLabels).has(name))) return { status: 'changed-before-write', writes };
     if (labelNames(current.labels).has(label)) continue;
+    if (!(await verifyCurrent())) return { status: 'changed-before-write', writes };
     await client.addIssueLabel(original.number, label);
     writes++;
   }
   return { status: writes ? 'updated' : 'no-change', writes };
+}
+
+// Resolve the CI run through GitHub, then bind it to one current pull request.
+export async function resolveTrustedCiPullRequest(client, event) {
+  const trigger = event?.workflow_run;
+  if (event?.action !== 'completed' || event.repository?.full_name !== TRUSTED_REPOSITORY || event.repository.id !== TRUSTED_REPOSITORY_ID ||
+      event.repository.owner?.id !== TRUSTED_OWNER_ID || event.repository.default_branch !== 'Source_Code' ||
+      !positiveInteger(trigger?.id) || !positiveInteger(trigger.workflow_id) ||
+      !positiveInteger(trigger.run_attempt) || !SHA_PATTERN.test(trigger.head_sha ?? '')) return null;
+  const run = await client.getWorkflowRun(trigger.id);
+  if (run?.id !== trigger.id || run.workflow_id !== trigger.workflow_id || run.run_attempt !== trigger.run_attempt ||
+      run.head_sha !== trigger.head_sha || run.name !== 'CI' || run.event !== 'pull_request' ||
+      run.status !== 'completed' || typeof run.conclusion !== 'string' || !run.conclusion ||
+      run.repository?.full_name !== TRUSTED_REPOSITORY || run.repository.id !== TRUSTED_REPOSITORY_ID ||
+      !positiveInteger(run.head_repository?.id) || !REPO_PATTERN.test(run.head_repository?.full_name ?? '') ||
+      !Array.isArray(run.pull_requests) || run.pull_requests.length !== 1) return null;
+  const link = run.pull_requests[0];
+  if (!positiveInteger(link?.number) || link.head?.sha !== run.head_sha ||
+      link.base?.ref !== 'Source_Code' || !SHA_PATTERN.test(link.base?.sha ?? '')) return null;
+  const workflow = await client.getWorkflow(run.workflow_id);
+  if (workflow?.id !== run.workflow_id || workflow.name !== 'CI' ||
+      workflow.path !== '.github/workflows/ci.yml' || workflow.state !== 'active') return null;
+  const pr = await client.getPullRequest(link.number);
+  if (pr?.number !== link.number || pr.state !== 'open' || !humanActor(pr.user) ||
+      pr.base?.ref !== 'Source_Code' || pr.base?.sha !== link.base.sha ||
+      pr.base?.repo?.full_name !== TRUSTED_REPOSITORY || pr.base.repo.id !== TRUSTED_REPOSITORY_ID ||
+      pr.head?.sha !== run.head_sha || pr.head?.repo?.id !== run.head_repository.id ||
+      pr.head.repo.full_name !== run.head_repository.full_name) return null;
+  const user = await client.getUser(pr.user.login);
+  if (!humanActor(user) || user.id !== pr.user.id || user.login !== pr.user.login) return null;
+  return pr;
+}
+
+export async function runVerifiedCiPullRequest(client, { feature, event, enabled, intakeEnabled, configText }) {
+  if (enabled !== true) return { status: 'disabled', writes: 0 };
+  if (!['welcome', 'labels'].includes(feature)) return { status: 'invalid-feature', writes: 0 };
+  const pr = await resolveTrustedCiPullRequest(client, event);
+  if (!pr) return { status: 'invalid-or-stale-ci-pull-request', writes: 0 };
+  const verifyCurrent = async () => {
+    const current = await resolveTrustedCiPullRequest(client, event);
+    return Boolean(current && current.number === pr.number && current.user.id === pr.user.id &&
+      current.user.login === pr.user.login && current.head.sha === pr.head.sha &&
+      current.head.repo.id === pr.head.repo.id && current.base.sha === pr.base.sha);
+  };
+  if (feature === 'welcome') {
+    return runFirstContribution(client, {
+      enabled, issueNumber: pr.number, eventType: 'workflow_run', sender: pr.user, author: pr.user,
+      intakeEnabled, verifyCurrent,
+    });
+  }
+  return runPathLabels(client, {
+    enabled, eventType: 'workflow_run', event: { action: 'completed', sender: pr.user, pull_request: pr },
+    configText, verifyCurrent,
+  });
 }
 
 export async function runStaleSweep(client, {
@@ -675,6 +775,8 @@ export async function runDiscussionToIssue(client, {
   enabled,
   repository,
   discussionNumber,
+  discussionTitle,
+  discussionAuthorId,
   discussionCommentNodeId,
   commentAuthor,
   commentAuthorId,
@@ -685,12 +787,14 @@ export async function runDiscussionToIssue(client, {
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   if (!REPO_PATTERN.test(repository ?? '') || !positiveInteger(discussionNumber) ||
+      typeof discussionTitle !== 'string' || !discussionTitle.trim() ||
       eventType !== 'discussion_comment' || eventAction !== 'created' ||
       typeof discussionCommentNodeId !== 'string' || !discussionCommentNodeId ||
       !positiveInteger(ownerId) || commentAuthorId !== ownerId || !humanActor(sender) || sender.id !== ownerId ||
       sender.login !== commentAuthor) return { status: 'invalid-or-unapproved-event', writes: 0 };
 
-  // Bind approval to the current repository owner and the live comment, using the repository token.
+  const acceptance = discussionTitle.startsWith(acceptancePrefix);
+  // Bind approval to the current owner, the live command and the fixture's original identity.
   const verifyConfirmation = async () => {
     const [repo, discussion, comment] = await Promise.all([
       client.getRepository(), client.getDiscussion(discussionNumber), client.getDiscussionComment(discussionCommentNodeId),
@@ -700,6 +804,10 @@ export async function runDiscussionToIssue(client, {
         owner.id !== ownerId || !owner.node_id || owner.login?.toLowerCase() !== repository.split('/')[0].toLowerCase() ||
         owner.login.toLowerCase() !== commentAuthor.toLowerCase() || !discussion || discussion.number !== discussionNumber ||
         discussion.closed !== false || discussion.repository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase() ||
+        typeof discussion.title !== 'string' || discussion.title.startsWith(acceptancePrefix) !== acceptance ||
+        (acceptance && (discussion.title !== discussionTitle || discussionAuthorId !== ownerId ||
+          discussion.author?.__typename !== 'User' || discussion.author.id !== owner.node_id ||
+          discussion.author.login?.toLowerCase() !== owner.login.toLowerCase())) ||
         !validDiscussionComment(comment, { commentId: discussionCommentNodeId, discussionId: discussion.id,
           repository, number: discussionNumber, owner })) return null;
     return discussion;
@@ -708,6 +816,15 @@ export async function runDiscussionToIssue(client, {
   if (!discussion) return { status: 'confirmation-not-current', writes: 0 };
 
   const marker = discussionIssueMarker(repository, discussionNumber);
+  const title = acceptance ? `${acceptancePrefix} Community bridge from Discussion #${discussionNumber}`
+    : `[Confirmed bug from Discussion #${discussionNumber}]`;
+  const introduction = acceptance
+    ? 'Owner-authorized community automation acceptance only. This is not a confirmed product defect.'
+    : 'A maintainer confirmed this report as a bug.';
+  const body = `${introduction}\n\nOriginal Discussion: https://github.com/${repository}/discussions/${discussionNumber}\n\n${marker}`;
+  const matchesMode = candidate => acceptance
+    ? candidate.title === title && candidate.body?.replaceAll('\r\n', '\n') === body
+    : !candidate.title?.startsWith(acceptancePrefix);
   let issue = await client.findIssueByMarker(marker);
   if (!ownedBridgeIssue(issue, marker)) issue = null;
   if (!issue) {
@@ -722,15 +839,14 @@ export async function runDiscussionToIssue(client, {
     if (!labelNames(latestLabels).has('bug')) return { status: 'blocked-missing-bug-label', writes: 0 };
     issue = ownedBridgeIssue(duplicate, marker) ? duplicate : null;
     if (!issue) {
-      const title = `[Confirmed bug from Discussion #${discussionNumber}]`;
-      const body = `A maintainer confirmed this report as a bug.\n\nOriginal Discussion: https://github.com/${repository}/discussions/${discussionNumber}\n\n${marker}`;
-      issue = await client.createIssue({ title, body, labels: ['bug'] });
+      issue = await client.createIssue({ title, body, labels: acceptance ? [] : ['bug'] });
       if (!issue || !positiveInteger(issue.number)) throw new Error('GitHub did not return the created issue.');
       issue.createdByBridge = true;
     }
   }
 
   if (!positiveInteger(issue.number)) return { status: 'existing-issue-invalid', writes: 0 };
+  if (!matchesMode(issue)) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
   const backlink = discussionBacklinkMarker(repository, discussionNumber);
   let comments = await client.listDiscussionComments(discussion.id);
   const ownsBacklink = item => item.author?.login === BOT_LOGIN && item.author?.__typename === 'Bot' &&
@@ -745,10 +861,13 @@ export async function runDiscussionToIssue(client, {
     client.getIssue(issue.number),
   ]);
   if (!latestDiscussion || latestDiscussion.id !== discussion.id || !ownedBridgeIssue(latestIssue, marker) ||
-      latestIssue.number !== issue.number) return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
+      latestIssue.number !== issue.number || !matchesMode(latestIssue)) {
+    return { status: 'confirmation-not-current', writes: issue.createdByBridge ? 1 : 0 };
+  }
   if (!latestComments.some(ownsBacklink)) {
+    const message = acceptance ? 'An acceptance-only tracking Issue was created' : 'A tracking Issue was created';
     const response = await client.addDiscussionComment(discussion.id,
-      `A tracking Issue was created: https://github.com/${repository}/issues/${issue.number}\n${backlink}`);
+      `${message}: https://github.com/${repository}/issues/${issue.number}\n${backlink}`);
     if (!response) throw new Error('GitHub did not confirm the Discussion backlink.');
     return { status: 'created-and-linked', writes: issue.createdByBridge ? 2 : 1 };
   }
@@ -771,7 +890,8 @@ export class GitHubApiClient {
     if (!token) throw new Error('Required GitHub token is unavailable.');
     const url = new URL(path, this.apiUrl.href.endsWith('/') ? this.apiUrl : `${this.apiUrl.href}/`);
     const repositoryPath = `/repos/${this.repository}`;
-    if (url.origin !== this.apiUrl.origin || (url.pathname !== repositoryPath && !url.pathname.startsWith(repositoryPath + '/'))) {
+    const userLookup = method === 'GET' && /^\/users\/[A-Za-z0-9-]+$/.test(url.pathname) && !url.search;
+    if (url.origin !== this.apiUrl.origin || (!userLookup && url.pathname !== repositoryPath && !url.pathname.startsWith(repositoryPath + '/'))) {
       throw new Error('GitHub API path is outside the configured repository.');
     }
     const response = await fetch(url, {
@@ -819,6 +939,12 @@ export class GitHubApiClient {
   getRepository() { return this.request(`/repos/${this.repository}`); }
   getIssue(number) { return this.request(this.path(`issues/${number}`)); }
   getPullRequest(number) { return this.request(this.path(`pulls/${number}`)); }
+  getWorkflowRun(id) { return this.request(this.path('actions/runs/' + id)); }
+  getWorkflow(id) { return this.request(this.path('actions/workflows/' + id)); }
+  getUser(login) {
+    if (!LOGIN_PATTERN.test(login ?? '')) throw new Error('Invalid GitHub user login.');
+    return this.request('/users/' + login);
+  }
   listPullRequestFiles(number) { return this.listRest(this.path(`pulls/${number}/files`)); }
   listIssueComments(number) { return this.listRest(this.path(`issues/${number}/comments`)); }
   listIssueTimeline(number) { return this.listRest(this.path(`issues/${number}/timeline`)); }
@@ -859,7 +985,9 @@ export class GitHubApiClient {
   async getDiscussion(number) {
     const query = `query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
-        discussion(number: $number) { id number title url closed repository { nameWithOwner } }
+        discussion(number: $number) { id number title url closed repository { nameWithOwner }
+          author { login __typename ... on User { id } }
+        }
       }
     }`;
     return (await this.graphql(query, { owner: this.owner, name: this.name, number }))
@@ -1056,10 +1184,13 @@ function readEvent() {
 
 export function trustedCommunityContext(feature, env, event) {
   const events = {
-    intake: ['issues'], welcome: ['issues', 'pull_request_target'], labels: ['pull_request_target'],
+    intake: ['issues'], welcome: ['issues', 'workflow_run'], labels: ['workflow_run'],
     stale: ['schedule', 'workflow_dispatch'], discussion: ['discussion_comment'],
   };
-  return Boolean(events[feature]?.includes(env.GITHUB_EVENT_NAME) && env.GITHUB_REPOSITORY === TRUSTED_REPOSITORY &&
+  return Boolean(events[feature]?.includes(env.GITHUB_EVENT_NAME) &&
+    (!['welcome', 'labels'].includes(feature) || (env.GITHUB_REF_PROTECTED === 'true' &&
+      event?.repository?.id === TRUSTED_REPOSITORY_ID && event.repository.owner?.id === TRUSTED_OWNER_ID &&
+      event.repository.default_branch === 'Source_Code')) && env.GITHUB_REPOSITORY === TRUSTED_REPOSITORY &&
     env.GITHUB_REF === 'refs/heads/Source_Code' && event?.repository?.full_name === TRUSTED_REPOSITORY);
 }
 
@@ -1077,7 +1208,8 @@ export function buildAutomationTask(feature, event, env) {
       feature,
       repository,
       options: {
-        enabled: enabled && env.GTAVMM_ENABLE_FIRST_CONTRIBUTION === 'true' && event.action === 'opened',
+        enabled: enabled && env.GTAVMM_ENABLE_FIRST_CONTRIBUTION === 'true' &&
+          (env.GITHUB_EVENT_NAME === 'issues' ? event.action === 'opened' : event.action === 'completed'),
         issueNumber: event.issue?.number ?? event.pull_request?.number,
         eventType: env.GITHUB_EVENT_NAME,
         sender: event.sender,
@@ -1133,6 +1265,8 @@ export function buildAutomationTask(feature, event, env) {
         enabled: enabled && env.GTAVMM_ENABLE_DISCUSSION_BUG_ISSUES === 'true' && Boolean(parseOwnerId(env.GTAVMM_DISCUSSION_OWNER_ID)),
         repository,
         discussionNumber: event.discussion?.number,
+        discussionTitle: event.discussion?.title,
+        discussionAuthorId: event.discussion?.user?.id,
         discussionCommentNodeId: event.comment?.node_id,
         commentAuthor: event.comment?.user?.login,
         commentAuthorId: event.comment?.user?.id,
@@ -1144,6 +1278,13 @@ export function buildAutomationTask(feature, event, env) {
     };
   }
   throw new Error('Unknown community automation feature.');
+}
+
+// Treat enabled stale configuration failures as failed jobs without logging input data.
+export function assertCommunityResult(feature, enabled, result) {
+  if (feature !== 'stale' || enabled !== true) return;
+  if (result?.status === 'invalid-config') throw new Error('Stale automation configuration is invalid; no writes were attempted.');
+  if (result?.status === 'blocked-missing-stale-label') throw new Error('The required stale label is missing; no writes were attempted.');
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
@@ -1160,6 +1301,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   });
   let result;
   if (task.feature === 'intake') result = await runIssueIntake(client, task.options);
+  else if (['welcome', 'labels'].includes(task.feature) && env.GITHUB_EVENT_NAME === 'workflow_run') {
+    const configText = task.feature === 'labels' ? await readFile(new URL('../labeler.yml', import.meta.url), 'utf8') : undefined;
+    result = await runVerifiedCiPullRequest(client, {
+      feature: task.feature, event, enabled: task.options.enabled, intakeEnabled: task.options.intakeEnabled, configText,
+    });
+  }
   else if (task.feature === 'welcome') result = await runFirstContribution(client, task.options);
   else if (task.feature === 'labels') {
     const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
@@ -1168,6 +1315,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   else if (task.feature === 'stale') result = await runStaleSweep(client, task.options);
   else if (task.feature === 'project') result = await runProjectSync(client, task.options);
   else result = await runDiscussionToIssue(client, task.options);
+  assertCommunityResult(feature, task.options.enabled, result);
   console.log(`Community automation ${feature}: ${result.status}; writes=${result.writes}.`);
   return result;
 }

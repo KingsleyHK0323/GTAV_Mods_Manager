@@ -4,9 +4,6 @@ name: Verify or synchronize project issues
 on:
   issues:
     types: [opened, reopened, closed]
-  pull_request_target:
-    types: [closed]
-    branches: [Source_Code]
   workflow_dispatch:
     inputs:
       kind:
@@ -27,7 +24,7 @@ on:
         options: [verify, sync]
 permissions: {}
 concurrency:
-  group: gtavmm-project-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
+  group: gtavmm-project-${{ github.event.issue.number || inputs.number }}
   cancel-in-progress: false
 jobs:
   sync:
@@ -40,10 +37,7 @@ jobs:
       ((github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/Source_Code' && github.actor == 'KingsleyHK0323' &&
         github.triggering_actor == 'KingsleyHK0323' && (inputs.mode == 'verify' || inputs.mode == 'sync')) ||
-       github.event_name == 'issues' ||
-       (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
-        github.event.pull_request.base.repo.full_name == github.repository &&
-        github.event.pull_request.base.ref == 'Source_Code')) &&
+       github.event_name == 'issues') &&
       ((github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') ||
        (vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' &&
         vars.GTAVMM_ENABLE_PROJECT_SYNC == 'true' &&

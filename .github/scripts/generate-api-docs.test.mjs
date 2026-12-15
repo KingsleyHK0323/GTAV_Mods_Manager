@@ -4,10 +4,34 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { generateApiIndex, isWithin, scanPublicRoot } from './generate-api-docs.mjs';
+import { generateApiIndex, isWithin, normalizeGeneratedMarkdown, renderMarkdown, scanPublicRoot } from './generate-api-docs.mjs';
 
 const FIXTURE_ROOT = fileURLToPath(new URL('./fixtures/api-docs/minimal-core/', import.meta.url));
 const MISSING_MODULE_ROOT = fileURLToPath(new URL('./fixtures/api-docs/missing-module/', import.meta.url));
+
+test('renders Git-clean Markdown with one final newline and no trailing whitespace', () => {
+  const markdown = renderMarkdown({ crateSummary: 'Summary.  \r\nSecond line.\t\n', modules: [], reexports: [] });
+  assert.doesNotMatch(markdown, /[ \t]+$/m);
+  assert.doesNotMatch(markdown, /\r/);
+  assert.match(markdown, /[^\n]\n$/);
+  assert.equal(normalizeGeneratedMarkdown(markdown), markdown);
+  assert.equal(normalizeGeneratedMarkdown('text \t\r\n\r\n'), 'text\n');
+});
+
+test('escapes existing backslashes before pipes in Markdown table cells', () => {
+  const slash = String.fromCharCode(92);
+  for (const count of [0, 1, 2, 3]) {
+    const summary = 'prefix ' + slash.repeat(count) + '| suffix' + slash;
+    const markdown = renderMarkdown({
+      crateSummary: 'Core.',
+      modules: [{ name: 'example', doc: summary, line: 1, sourcePath: 'example.rs', conditions: [] }],
+      reexports: [],
+    });
+    const row = markdown.split('\n').find(line => line.includes('gtavmm_core::example'));
+    const escaped = 'prefix ' + slash.repeat(count * 2 + 1) + '| suffix' + slash.repeat(2);
+    assert.ok(row.includes(' | ' + escaped + ' | '));
+  }
+});
 
 test('indexes only direct crate-root public modules and re-exports', () => {
   const surface = scanPublicRoot(`

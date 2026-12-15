@@ -171,6 +171,11 @@
 - Attach commit and merged-PR titles to stable drafts. Add an owner-only, commit-bound acceptance draft with unsigned Windows, Linux and macOS files, a title list and checksums.
 - Refresh locked dependencies with `zip` 9.9.0, `rust_xlsxwriter` 0.106.0, Tauri Rust 2.13.1, `glib` 0.22.11, `rustls` 0.23.49, `cookie` 0.18.4, and the Tauri npm packages `@tauri-apps/api` 2.13.0, CLI 2.13.1, dialog 2.9.0, and opener 2.7.3. Mod-package ZIP imports reject malformed UTF-8 names when the archive declares UTF-8 and retain support for unflagged legacy CP437 names. <!-- OpenAI-Codex -->
 - Pin the package and draft writers by SHA-256. Refuse conflicting existing drafts, assets and versions. <!-- OpenAI-Codex -->
+- Check both draft and ready maintenance PRs before creating a branch. Normalize Wiki whitespace and escape table cells before publication.
+- Preserve issue reminders when label history is unclear. Keep owner-created `[Acceptance only]` Discussions out of the bug queue.
+- Check PR welcomes and path labels after CI completes. Revalidate the PR before writing and reserve merged-PR project sync for manual runs.
+- Fail active stale checks before modifying issues if the configuration is invalid or the `stale` label is missing. Require UTC cutoffs with three millisecond digits.
+- Verify scoped npm package integrity and the saved Linux image configuration. Report the GHCR manifest and configuration digests separately. <!-- OpenAI-Codex_Wiki & Documentation Writer -->
 
 ## [1.0.0] - 2026-10-28 (prepared locally; not yet tagged or released)
 <!-- Anthropic-Claude_Code_Responsible: Source_Code -->
