@@ -315,11 +315,13 @@ The [Wiki publisher](.github/workflows/wiki-api-docs-sync.yml) uses the `wiki-sy
 
 #### Community and dependency checks
 
-Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. Privileged handlers use trusted base-branch scripts and never execute a contributor checkout. The bot flags missing fields with `needs-info` and checks the issue timeline before removing its label. If it cannot verify the label history, it leaves the reminder in place.
+Enable `GTAVMM_ENABLE_COMMUNITY_AUTOMATION` and the matching feature switches for issue forms, first contributions, PR path labels and owner-confirmed bugs from Discussions. The bot flags missing fields with `needs-info` and checks the issue timeline before removing its label. If it cannot verify the label history, it leaves the reminder in place.
+
+The [welcome check](.github/workflows/community-first-contribution.yml) runs when an issue opens. For PRs, welcomes and [path labels](.github/workflows/community-pr-path-labels.yml) use `workflow_run` after `CI` completes, regardless of its result. Both handlers use scripts from protected `Source_Code` and never check out the PR branch. Before writing, they match the CI run to one open PR targeting `Source_Code` and recheck the author, base commit and head commit. They skip bot authors, ambiguous matches and stale revisions.
 
 The repository owner can confirm a bug by commenting `!gtavmm create-issue bug` on a Discussion. For an acceptance check, the owner opens a Discussion with a title starting with `[Acceptance only]` and posts the same command. The linked test issue carries that prefix and no `bug` label.
 
-The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token.
+The project board can use GitHub's native rules for issue intake, PR linkage and closure without a personal token. The optional [project sync workflow](.github/workflows/community-project-sync.yml) reacts to issues opening, reopening or closing. For merged PRs, the repository owner must run it manually with `kind=merged-pr`. Only linked, closed issues in this repository qualify.
 
 Stale processing requires `GTAVMM_ENABLE_STALE_ACTIONS`, an explicit list of eligible issue numbers and a creation cutoff. The defaults are 60 inactive days and 30 days after a warning. The `keep-open` label excludes an issue. The separate owner-only acceptance check uses a named test issue, synthetic history and a simulated clock. It cannot shorten the production time limits.
 

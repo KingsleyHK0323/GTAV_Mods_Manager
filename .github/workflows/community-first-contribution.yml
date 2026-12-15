@@ -4,28 +4,32 @@ name: First contribution welcome
 on:
   issues:
     types: [opened]
-  pull_request_target:
-    branches: [Source_Code]
-    types: [opened]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: community-welcome-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: community-welcome-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   welcome:
     if: >-
-      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' && github.ref_protected &&
       vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_FIRST_CONTRIBUTION == 'true' &&
-      github.event.sender.type == 'User' && (github.event.issue.user.type == 'User' || github.event.pull_request.user.type == 'User')
+      ((github.event_name == 'issues' && github.event.sender.type == 'User' && github.event.issue.user.type == 'User') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.name == 'CI'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       issues: write
+      pull-requests: read
     steps:
       - name: Check out trusted Source_Code automation, never the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +40,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Add one idempotent welcome comment
         env:
           GITHUB_TOKEN: ${{ github.token }}

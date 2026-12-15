@@ -1,4 +1,4 @@
-// OpenAI-Codex, OpenAI-Codex_QA: Check actual workflow triggers, credentials and narrowly scoped writes.
+// OpenAI-Codex, OpenAI-Codex_QA: Check workflow triggers, trusted CI metadata, credentials and narrowly scoped writes.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
@@ -180,25 +180,64 @@ test('the optional community acceptance job is bound to one owner-selected fixtu
   assert.doesNotMatch(text, /secrets\.|pull_request_target|contents: write|schedule:/);
 });
 
+function communityCiEntry(text, gate, operation, flag) {
+  const welcome = operation === 'welcome';
+  const issueTrigger = welcome ? '  issues:\n    types: [opened]\n' : '';
+  assert.equal(/^on:\n((?:  [^\n]*\n)+)/m.exec(text)?.[1],
+    issueTrigger + '  workflow_run:\n    workflows: [CI]\n    types: [completed]\n');
+  const ci = "github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.name == 'CI'";
+  const event = welcome
+    ? "((github.event_name == 'issues' && github.event.sender.type == 'User' && github.event.issue.user.type == 'User') || " +
+      "(github.event_name == 'workflow_run' && " + ci + '))'
+    : ci;
+  assert.equal(gate, [repository, source, 'github.ref_protected', "vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'",
+    "vars.GTAVMM_ENABLE_" + flag + " == 'true'", event].join(' && '));
+  const group = welcome ? 'welcome-${{ github.event.issue.number || ' : 'path-labels-${{ ';
+  assert.equal(/^  group: (.+)$/m.exec(text)?.[1],
+    'community-' + group + 'github.event.workflow_run.pull_requests[0].number || github.run_id }}');
+  assert.match(text, /^    runs-on: ubuntu-latest$/m);
+  assert.doesNotMatch(text, /pull_request_target|artifact|actions\/cache|github\.event\.workflow_run\.head|working-directory:|shell:|continue-on-error|environment:|container:/i);
+  // No extra checkout options, cache inputs, untrusted script arguments or extra actions.
+  const steps = text.split(/^      - name: [^\n]+\n/m);
+  assert.equal(steps.length, 4);
+  assert.doesNotMatch(steps[0], /^\s*(?:env:|-(?: |$))|github\.token|GITHUB_TOKEN/m);
+  assert.deepEqual(steps.slice(1, 3).map(step => step.trim().replace(/ # v[\d.]+/g, '').split(/\n +/)), [
+    ['uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'with:', 'ref: refs/heads/Source_Code', 'persist-credentials: false'],
+    ['uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', 'with:', 'node-version: 22', 'package-manager-cache: false'],
+  ]);
+  const switches = ['COMMUNITY_AUTOMATION', flag, ...(welcome ? ['ISSUE_INTAKE'] : [])];
+  assert.deepEqual(steps[3].trim().split(/\n +/), [
+    'env:', 'GITHUB_TOKEN: ${{ github.token }}',
+    ...switches.map(key => 'GTAVMM_ENABLE_' + key + ': ${{ vars.GTAVMM_ENABLE_' + key + ' }}'),
+    'run: node .github/scripts/community-automation.mjs ' + operation,
+  ]);
+}
+
 test('community writes require the trusted source, both feature switches and an operation-specific scope', async () => {
   const cases = [
-    ['issue-intake', 'validate-intake', 'ISSUE_INTAKE', 'intake', ['issues'], 'issues: write'],
-    ['first-contribution', 'welcome', 'FIRST_CONTRIBUTION', 'welcome', ['issues', 'pull_request_target'], 'issues: write'],
-    ['pr-path-labels', 'label-paths', 'PR_PATH_LABELS', 'labels', ['pull_request_target'], 'pull-requests: write'],
-    ['stale-issues', 'stale-issues', 'STALE_ACTIONS', 'stale', ['schedule', 'workflow_dispatch'], 'issues: write'],
-    ['discussion-bug-issues', 'create-bug-issue', 'DISCUSSION_BUG_ISSUES', 'discussion', ['discussion_comment'], 'discussions: write, issues: write'],
+    ['issue-intake', 'validate-intake', 'ISSUE_INTAKE', 'intake', ['issues'], 'contents: read, issues: write'],
+    ['first-contribution', 'welcome', 'FIRST_CONTRIBUTION', 'welcome', ['issues', 'workflow_run'],
+      'actions: read, contents: read, issues: write, pull-requests: read'],
+    ['pr-path-labels', 'label-paths', 'PR_PATH_LABELS', 'labels', ['workflow_run'],
+      'actions: read, contents: read, pull-requests: write'],
+    ['stale-issues', 'stale-issues', 'STALE_ACTIONS', 'stale', ['schedule', 'workflow_dispatch'], 'contents: read, issues: write'],
+    ['discussion-bug-issues', 'create-bug-issue', 'DISCUSSION_BUG_ISSUES', 'discussion', ['discussion_comment'],
+      'contents: read, discussions: write, issues: write'],
   ];
   for (const [file, job, flag, operation, events, scope] of cases) {
     const text = await workflow('community-' + file + '.yml');
     const gate = singleJob(text, events, job);
-    const required = [repository, source, "vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'",
-      "vars.GTAVMM_ENABLE_" + flag + " == 'true'"].join(' && ');
-    assert.ok(gate.startsWith(required + ' && '), file);
-    assert.doesNotMatch(gate.replace("(github.event.issue.user.type == 'User' || github.event.pull_request.user.type == 'User')", ''), /\|\|/);
-    if (operation !== 'stale') assert.ok(gate.includes("github.event.sender.type == 'User'"));
-    if (events.includes('pull_request_target')) assert.match(text, /pull_request_target:\n    branches: \[Source_Code\]/);
+    if (events.includes('workflow_run')) {
+      communityCiEntry(text, gate, operation, flag);
+    } else {
+      const required = [repository, source, "vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true'",
+        "vars.GTAVMM_ENABLE_" + flag + " == 'true'"].join(' && ');
+      assert.ok(gate.startsWith(required + ' && '), file);
+      assert.doesNotMatch(gate, /\|\|/);
+      if (operation !== 'stale') assert.ok(gate.includes("github.event.sender.type == 'User'"));
+    }
     assert.match(text, /^concurrency:\n  group: community-.+\n  cancel-in-progress: false$/m);
-    permissions(text, read, read + ', ' + scope);
+    permissions(text, read, scope);
     trustedSteps(text, ['community-automation.mjs ' + operation]);
     assert.ok(text.includes('GTAVMM_ENABLE_' + flag + ': ${{ vars.GTAVMM_ENABLE_' + flag + ' }}'));
     assert.match(text, /GTAVMM_ENABLE_COMMUNITY_AUTOMATION: \$\{\{ vars\.GTAVMM_ENABLE_COMMUNITY_AUTOMATION \}\}/);
@@ -209,18 +248,14 @@ test('community writes require the trusted source, both feature switches and an 
   const first = await workflow('community-first-contribution.yml');
   const labeler = await workflow('community-pr-path-labels.yml');
   const intake = await workflow('community-issue-intake.yml');
-  assert.match(first, /pull_request_target:/);
+  assert.match(first, /issues:\n    types: \[opened\]/);
   assert.match(first, /trusted Source_Code automation, never the PR head/);
   assert.match(first, /vars\.GTAVMM_ENABLE_FIRST_CONTRIBUTION == 'true'/);
   assert.match(intake, /vars\.GTAVMM_ENABLE_ISSUE_INTAKE == 'true'/);
   assert.match(labeler, /vars\.GTAVMM_ENABLE_PR_PATH_LABELS == 'true'/);
   assert.match(labeler, /node \.github\/scripts\/community-automation\.mjs labels/);
   assert.doesNotMatch(labeler, /actions\/labeler@|pull_request\.head\.sha/);
-  for (const text of [first, intake, labeler]) {
-    assert.match(text, /concurrency:/);
-    assert.match(text, /cancel-in-progress: false/);
-    assert.match(text, /github\.event\.sender\.type == 'User'/);
-  }
+  for (const text of [first, intake]) assert.match(text, /github\.event\.sender\.type == 'User'/);
   const stale = await workflow('community-stale-issues.yml');
   assert.match(stale, /vars\.GTAVMM_ENABLE_STALE_ACTIONS == 'true'/);
   assert.match(stale, /GTAVMM_STALE_INACTIVE_DAYS/);
@@ -235,6 +270,34 @@ test('community writes require the trusted source, both feature switches and an 
     assert.ok(stale.includes('GTAVMM_STALE_' + key + ': ${{ vars.GTAVMM_STALE_' + key + ' }}'));
   }
   assert.match(discussion, /GTAVMM_DISCUSSION_OWNER_ID: \$\{\{ vars\.GTAVMM_DISCUSSION_OWNER_ID \}\}/);
+});
+
+test('PR community writes revalidate one live CI run and skip duplicate comments and labels', async () => {
+  const ci = await workflow('ci.yml');
+  assert.match(ci, /^name: CI$/m);
+  assert.match(ci, /^  pull_request:$/m);
+  const helper = (await readFile(new URL('./community-automation.mjs', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  assert.doesNotMatch(helper, /node:child_process|\beval\(|\bimport\(|\/(?:artifacts|caches)\b/);
+  assert.match(helper, /env\.GITHUB_REF_PROTECTED === 'true' &&\s+event\?\.repository\?\.id === TRUSTED_REPOSITORY_ID && event\.repository\.owner\?\.id === TRUSTED_OWNER_ID/);
+  assert.match(helper, /\['welcome', 'labels'\]\.includes\(task\.feature\) && env\.GITHUB_EVENT_NAME === 'workflow_run'\) \{[^}]*?await runVerifiedCiPullRequest\(client,/);
+  const resolve = helper.match(/export async function resolveTrustedCiPullRequest\([^]*?\n\}/)?.[0];
+  assert.ok(resolve);
+  assert.deepEqual([...resolve.matchAll(/await client\.(\w+)\(/g)].map(match => match[1]),
+    ['getWorkflowRun', 'getWorkflow', 'getPullRequest', 'getUser']);
+  for (const check of [
+    'run?.id !== trigger.id', 'run.workflow_id !== trigger.workflow_id', 'run.run_attempt !== trigger.run_attempt',
+    'run.head_sha !== trigger.head_sha', "run.event !== 'pull_request'", "run.status !== 'completed'",
+    "workflow.path !== '.github/workflows/ci.yml'", "workflow.state !== 'active'", 'run.pull_requests.length !== 1',
+    "pr.state !== 'open'", '!humanActor(pr.user)', "pr.base?.ref !== 'Source_Code'", 'pr.base?.sha !== link.base.sha',
+    'pr.base.repo.id !== TRUSTED_REPOSITORY_ID', 'pr.head?.sha !== run.head_sha',
+    'pr.head?.repo?.id !== run.head_repository.id', '!humanActor(user)', 'user.id !== pr.user.id',
+  ]) assert.ok(resolve.includes(check), check);
+  const bridge = helper.match(/export async function runVerifiedCiPullRequest\([^]*?\n\}/)?.[0];
+  assert.equal(bridge?.match(/await resolveTrustedCiPullRequest\(client, event\)/g)?.length, 2);
+  assert.match(bridge, /current\.head\.sha === pr\.head\.sha[^]*?current\.base\.sha === pr\.base\.sha/);
+  assert.match(helper, /latestComments\.some\(comment => ownedBotComment\(comment, welcomeMarker\)\)/);
+  assert.match(helper, /if \(expectedPullRequest && !\(await verifyCurrent\(\)\)\) return [^\n]+\n  await client\.createIssueComment\(issueNumber,/);
+  assert.match(helper, /if \(labelNames\(current\.labels\)\.has\(label\)\) continue;\s+if \(!\(await verifyCurrent\(\)\)\) return [^\n]+\n    await client\.addIssueLabel/);
 });
 
 test('path labels use the trusted catalog, recheck the PR and never remove existing labels', async () => {
@@ -292,11 +355,22 @@ function trustedRepository(gate) {
 
 test('only opt-in Project V2 synchronization can access the project credential', async () => {
   const text = await workflow('community-project-sync.yml');
-  const gate = singleJob(text, ['issues', 'pull_request_target', 'workflow_dispatch'], 'sync');
+  const gate = singleJob(text, ['issues', 'workflow_dispatch'], 'sync');
   trustedRepository(gate);
   permissions(text, '{}', 'contents: read, issues: read, pull-requests: read');
-  assert.match(text, /pull_request_target:\n    types: \[closed\]\n    branches: \[Source_Code\]/);
-  assert.ok(gate.includes("github.event.pull_request.merged == true && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.base.ref == 'Source_Code'"));
+  assert.match(text, /^on:\n  issues:\n    types: \[opened, reopened, closed\]\n  workflow_dispatch:$/m);
+  assert.doesNotMatch(text, /pull_request|workflow_run|artifact|actions\/cache/);
+  assert.match(text, /default: issue\n        options: \[issue, merged-pr\]/);
+  assert.match(text, /^concurrency:\n  group: gtavmm-project-\$\{\{ github\.event\.issue\.number \|\| inputs\.number \}\}\n  cancel-in-progress: false$/m);
+  assert.match(text, /node-version: 22\n          package-manager-cache: false/);
+  const project = await readFile(new URL('./project-sync.mjs', import.meta.url), 'utf8');
+  const selector = project.match(/function selectItem\([^]*?\n\}/)?.[0];
+  assert.ok(selector);
+  assert.doesNotMatch(selector, /pull_request|workflow_run/);
+  assert.match(selector, /env\.GITHUB_EVENT_NAME === 'workflow_dispatch'/);
+  assert.match(selector, /env\.GITHUB_EVENT_NAME === 'issues' && \['opened', 'reopened', 'closed'\]\.includes\(event\.action\)/);
+  assert.match(project, /pull\?\.merged === true && pull\.state === 'closed'[^]*?pull\.base\?\.ref === BRANCH &&\s+pull\.base\.repo\?\.full_name === SOURCE_REPOSITORY && pull\.base\.repo\.id === SOURCE_ID/);
+  assert.match(project, /pull\?\.number !== n \|\| !mergedHere\(pull\)/);
   assert.match(text, /default: verify\n        options: \[verify, sync\]/);
   assert.match(text, /^    environment: project-sync$/m);
   const verifyGuard = "github.event_name == 'workflow_dispatch' && inputs.mode == 'verify'";
@@ -305,7 +379,11 @@ test('only opt-in Project V2 synchronization can access the project credential',
     ...['ID', 'STATUS_FIELD_ID', 'STATUS_FIELD_NAME', 'TODO_OPTION_ID', 'TODO_OPTION_NAME', 'DONE_OPTION_ID', 'DONE_OPTION_NAME']
       .map(key => 'vars.GTAVMM_PROJECT_' + key + " != ''"),
   ];
-  assert.ok(gate.endsWith(' && ((' + verifyGuard + ') || (' + requirements.join(' && ') + '))'));
+  const manual = "github.event_name == 'workflow_dispatch' && " + source +
+    " && github.actor == 'KingsleyHK0323' && github.triggering_actor == 'KingsleyHK0323' && (inputs.mode == 'verify' || inputs.mode == 'sync')";
+  assert.equal(gate, [repository, "github.repository_id == '1261155644'", "github.repository_owner_id == '157894869'",
+    "github.event.repository.default_branch == 'Source_Code'", source, "((" + manual + ") || github.event_name == 'issues')",
+    '((' + verifyGuard + ') || (' + requirements.join(' && ') + '))'].join(' && '));
   trustedSteps(text, ['project-sync.mjs', 'project-sync.mjs']);
   const [verify, write] = text.split(/^      - /m).slice(-2);
   assert.ok(verify.includes('if: ' + verifyGuard + '\n'));

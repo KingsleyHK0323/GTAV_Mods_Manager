@@ -11,6 +11,8 @@ import {
   runFirstContribution,
   runIssueIntake,
   runPathLabels,
+  resolveTrustedCiPullRequest,
+  runVerifiedCiPullRequest,
   runProjectSync,
   runStaleSweep as runScopedStaleSweep,
   staleWarningMarker,
@@ -147,11 +149,13 @@ const projectConfig = {
 };
 
 test('community execution requires the canonical repository, trusted branch and matching event', () => {
-  const env = { GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/Source_Code', GITHUB_EVENT_NAME: 'pull_request_target' };
-  const event = { repository: { full_name: repository } };
+  const env = { GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/Source_Code', GITHUB_REF_PROTECTED: 'true', GITHUB_EVENT_NAME: 'workflow_run' };
+  const event = { repository: { full_name: repository, id: 1261155644, owner: { id: 157894869 }, default_branch: 'Source_Code' } };
   assert.equal(trustedCommunityContext('labels', env, event), true);
   assert.equal(trustedCommunityContext('intake', env, event), false);
   assert.equal(trustedCommunityContext('labels', { ...env, GITHUB_REF: 'refs/pull/2/merge' }, event), false);
+  assert.equal(trustedCommunityContext('labels', { ...env, GITHUB_REF_PROTECTED: 'false' }, event), false);
+  assert.equal(trustedCommunityContext('labels', { ...env, GITHUB_EVENT_NAME: 'pull_request_target' }, event), false);
   assert.equal(trustedCommunityContext('labels', env, { repository: { full_name: 'other/repo' } }), false);
 });
 
@@ -421,8 +425,8 @@ test('path labels require the checked-in rules, existing labels and the current 
   const sha = 'a'.repeat(40);
   const pr = { number: 25, state: 'open', user: reporter, head: { sha }, base: { ref: 'Source_Code', sha },
     changed_files: 2, labels: [] };
-  const options = { enabled: true, eventType: 'pull_request_target', configText,
-    event: { action: 'opened', sender: reporter, pull_request: copy(pr) } };
+  const options = { enabled: true, eventType: 'workflow_run', configText, verifyCurrent: async () => true,
+    event: { action: 'completed', sender: reporter, pull_request: copy(pr) } };
   const client = {
     pr: copy(pr), labels: ['rust', 'javascript', 'documentation', 'github_actions'], writes: [],
     async getPullRequest() { return copy(this.pr); },
@@ -441,6 +445,112 @@ test('path labels require the checked-in rules, existing labels and the current 
   client.labels.push('javascript');
   client.pr.head.sha = 'b'.repeat(40);
   assert.equal((await runPathLabels(client, options)).status, 'stale-pull-request');
+});
+
+function ciPullRequestFixture() {
+  const head = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const repo = { full_name: repository, id: 1261155644, owner: { id: 157894869 }, default_branch: 'Source_Code' };
+  const fork = { full_name: 'reporter/GTAV_Mods_Manager', id: 1234 };
+  const run = {
+    id: 50, workflow_id: 7, run_attempt: 1, name: 'CI', event: 'pull_request', status: 'completed',
+    conclusion: 'failure', head_sha: head, repository: repo, head_repository: fork,
+    pull_requests: [{ number: 25, head: { sha: head }, base: { ref: 'Source_Code', sha: base } }],
+  };
+  const event = { action: 'completed', repository: repo, workflow_run: { id: 50, workflow_id: 7, run_attempt: 1, head_sha: head } };
+  const pr = { number: 25, state: 'open', user: copy(reporter), head: { sha: head, repo: copy(fork) },
+    base: { ref: 'Source_Code', sha: base, repo: copy(repo) }, changed_files: 2, labels: [] };
+  const client = {
+    run, pr, user: copy(reporter), workflow: { id: 7, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' },
+    writes: [], comments: [], runReads: 0,
+    async getWorkflowRun() { this.runReads++; return copy(this.run); },
+    async getWorkflow() { return copy(this.workflow); },
+    async getPullRequest() { return copy(this.pr); },
+    async getUser() { return copy(this.user); },
+    async getIssue() { return { number: 25, state: 'open', user: reporter, pull_request: {} }; },
+    async listAuthorIssueNumbers() { return [25]; },
+    async listIssueComments() { return copy(this.comments); },
+    async createIssueComment(_n, body) { this.writes.push('welcome'); this.comments.push({ id: 80, user: bot, body }); },
+    async listLabels() { return ['rust', 'javascript', 'documentation', 'github_actions']; },
+    async listPullRequestFiles() { return [{ filename: 'crates/core/src/lib.rs' }, { filename: 'README.md' }]; },
+    async addIssueLabel(_n, name) { this.writes.push(name); this.pr.labels.push(name); },
+  };
+  return { client, event };
+}
+
+test('PR community workflows use protected CI events without PR checkout or artifacts', async () => {
+  for (const file of ['community-pr-path-labels.yml', 'community-first-contribution.yml']) {
+    const workflow = await readFile(new URL('../workflows/' + file, import.meta.url), 'utf8');
+    assert.match(workflow, /workflow_run:\n    workflows: \[CI\]\n    types: \[completed\]/);
+    assert.doesNotMatch(workflow, /pull_request_target:|download-artifact|actions\/cache|ref:.*workflow_run/);
+    assert.match(workflow, /ref: refs\/heads\/Source_Code/);
+    assert.match(workflow, /actions: read/);
+    assert.match(workflow, /package-manager-cache: false/);
+    assert.match(workflow, /persist-credentials: false/);
+  }
+  const project = await readFile(new URL('../workflows/community-project-sync.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(project, /pull_request_target:/);
+  assert.match(project, /issues:\n    types: \[opened, reopened, closed\]/);
+  assert.match(project, /workflow_dispatch:/);
+});
+
+test('trusted CI completion handles failed CI and fork PRs without executing their content', async () => {
+  const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
+  const { client, event } = ciPullRequestFixture();
+  assert.equal((await resolveTrustedCiPullRequest(client, event)).number, 25);
+  assert.deepEqual(await runVerifiedCiPullRequest(client, { feature: 'labels', event, enabled: true, configText }),
+    { status: 'updated', writes: 2 });
+  assert.deepEqual(client.writes, ['rust', 'documentation']);
+  assert.equal((await runVerifiedCiPullRequest(client, { feature: 'labels', event, enabled: true, configText })).writes, 0);
+  assert.equal((await runVerifiedCiPullRequest(client, { feature: 'welcome', event, enabled: true })).writes, 1);
+  assert.equal((await runVerifiedCiPullRequest(client, { feature: 'welcome', event, enabled: true })).writes, 0);
+});
+
+test('CI provenance, unique binding, live identity and latest head are mandatory', async () => {
+  for (const mutate of [
+    f => { f.event.action = 'requested'; },
+    f => { f.client.run.repository.id++; },
+    f => { f.client.run.event = 'push'; },
+    f => { f.client.run.run_attempt++; },
+    f => { f.client.run.pull_requests.push(copy(f.client.run.pull_requests[0])); },
+    f => { f.client.workflow.path = '.github/workflows/other.yml'; },
+    f => { f.client.pr.head.sha = 'c'.repeat(40); },
+    f => { f.client.pr.base.sha = 'c'.repeat(40); },
+    f => { f.client.pr.head.repo.id++; },
+    f => { f.client.user.id++; },
+    f => { f.client.pr.user = bot; },
+  ]) {
+    const fixture = ciPullRequestFixture();
+    mutate(fixture);
+    assert.equal(await resolveTrustedCiPullRequest(fixture.client, fixture.event), null);
+    assert.equal((await runVerifiedCiPullRequest(fixture.client, {
+      feature: 'welcome', event: fixture.event, enabled: true,
+    })).writes, 0);
+    assert.deepEqual(fixture.client.writes, []);
+  }
+});
+
+test('rechecks CI and the PR before each write, including after an earlier label', async () => {
+  const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
+  const { client, event } = ciPullRequestFixture();
+  const add = client.addIssueLabel;
+  client.addIssueLabel = async function (...args) {
+    await add.apply(this, args);
+    this.pr.head.sha = 'c'.repeat(40);
+  };
+  assert.deepEqual(await runVerifiedCiPullRequest(client, { feature: 'labels', event, enabled: true, configText }),
+    { status: 'changed-before-write', writes: 1 });
+  assert.deepEqual(client.writes, ['rust']);
+  const welcome = ciPullRequestFixture();
+  const getRun = welcome.client.getWorkflowRun;
+  welcome.client.getWorkflowRun = async function () {
+    const run = await getRun.call(this);
+    if (this.runReads > 1) run.run_attempt++;
+    return run;
+  };
+  assert.deepEqual(await runVerifiedCiPullRequest(welcome.client, {
+    feature: 'welcome', event: welcome.event, enabled: true,
+  }), { status: 'changed-before-write', writes: 0 });
 });
 
 test('stale actions stop when the repository has no pre-created stale label', async () => {

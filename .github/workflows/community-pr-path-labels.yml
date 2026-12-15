@@ -1,27 +1,28 @@
-# OpenAI-Codex: Opt-in path labels using trusted configuration and existing labels only.
+# OpenAI-Codex: Label current PRs after CI using only trusted default-branch code.
 name: Community pull request path labels
 
 on:
-  pull_request_target:
-    branches: [Source_Code]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: community-path-labels-${{ github.event.pull_request.number }}
+  group: community-path-labels-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   label-paths:
     if: >-
-      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' &&
+      github.repository == 'KingsleyHK0323/GTAV_Mods_Manager' && github.ref == 'refs/heads/Source_Code' && github.ref_protected &&
       vars.GTAVMM_ENABLE_COMMUNITY_AUTOMATION == 'true' && vars.GTAVMM_ENABLE_PR_PATH_LABELS == 'true' &&
-      github.event.sender.type == 'User' && github.event.pull_request.user.type == 'User'
+      github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.name == 'CI'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pull-requests: write
     steps:
@@ -34,6 +35,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Apply existing labels after checking the current pull request and catalog
         env:
           GITHUB_TOKEN: ${{ github.token }}

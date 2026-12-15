@@ -31,9 +31,6 @@ function selectItem(event, env) {
   if (env.GITHUB_EVENT_NAME === 'issues' && ['opened', 'reopened', 'closed'].includes(event.action)) {
     return { kind: 'issue', number: checkedNumber(event.issue?.number), mode: 'sync' };
   }
-  if (env.GITHUB_EVENT_NAME === 'pull_request_target' && event.action === 'closed' && mergedHere(event.pull_request)) {
-    return { kind: 'merged-pr', number: checkedNumber(event.pull_request.number), mode: 'sync' };
-  }
   throw new Error('Unsupported project event.');
 }
 

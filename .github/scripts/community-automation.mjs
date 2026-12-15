@@ -18,6 +18,8 @@ const PER_PAGE = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 const TRUSTED_REPOSITORY = 'KingsleyHK0323/GTAV_Mods_Manager';
+const TRUSTED_REPOSITORY_ID = 1261155644;
+const TRUSTED_OWNER_ID = 157894869;
 const PATH_LABELS = ['rust', 'javascript', 'documentation', 'github_actions'];
 const PATH_PATTERNS = {
   rust: ['crates/**/*.rs'],
@@ -308,11 +310,13 @@ export async function runFirstContribution(client, {
   sender,
   author,
   intakeEnabled = false,
+  verifyCurrent,
 }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
-  if (!positiveInteger(issueNumber) || !['issues', 'pull_request_target'].includes(eventType) ||
+  if (!positiveInteger(issueNumber) || !['issues', 'workflow_run'].includes(eventType) ||
       !humanActor(sender) || !humanActor(author) ||
-      sender.id !== author?.id || sender.login !== author?.login) {
+      sender.id !== author?.id || sender.login !== author?.login ||
+      (eventType === 'workflow_run' && typeof verifyCurrent !== 'function')) {
     return { status: 'invalid-or-nonhuman-event', writes: 0 };
   }
   const history = await client.listAuthorIssueNumbers(author.login);
@@ -320,7 +324,7 @@ export async function runFirstContribution(client, {
     return { status: 'not-first-contribution', writes: 0 };
   }
   const issue = await client.getIssue(issueNumber);
-  const expectedPullRequest = eventType === 'pull_request_target';
+  const expectedPullRequest = eventType === 'workflow_run';
   if (issue.number !== issueNumber || issue.state !== 'open' || Boolean(issue.pull_request) !== expectedPullRequest ||
       !humanActor(issue.user) || issue.user.id !== author.id || issue.user.login !== author.login) {
     return { status: 'stale-event', writes: 0 };
@@ -345,14 +349,15 @@ export async function runFirstContribution(client, {
   const message = expectedPullRequest
     ? 'Thanks for your first contribution. Please describe the user-visible change and which checks you ran.'
     : 'Thanks for your first report. For bugs, include the app version, Windows version and steps to reproduce.';
+  if (expectedPullRequest && !(await verifyCurrent())) return { status: 'changed-before-write', writes: 0 };
   await client.createIssueComment(issueNumber, `${welcomeMarker}\n${message}`);
   return { status: 'welcomed', writes: 1 };
 }
 
-export async function runPathLabels(client, { enabled, eventType, event, configText }) {
+export async function runPathLabels(client, { enabled, eventType, event, configText, verifyCurrent }) {
   if (enabled !== true) return { status: 'disabled', writes: 0 };
   const original = event?.pull_request;
-  if (eventType !== 'pull_request_target' || !['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(event?.action) ||
+  if (eventType !== 'workflow_run' || event?.action !== 'completed' || typeof verifyCurrent !== 'function' ||
       !humanActor(event?.sender) || !humanActor(original?.user) || !positiveInteger(original?.number) ||
       !SHA_PATTERN.test(original?.head?.sha ?? '') || !SHA_PATTERN.test(original?.base?.sha ?? '') ||
       original.base.ref !== 'Source_Code') return { status: 'invalid-event', writes: 0 };
@@ -380,10 +385,65 @@ export async function runPathLabels(client, { enabled, eventType, event, configT
     if (!matches(current) || current.changed_files !== latest.changed_files ||
         requiredLabels.some(name => !labelNames(currentLabels).has(name))) return { status: 'changed-before-write', writes };
     if (labelNames(current.labels).has(label)) continue;
+    if (!(await verifyCurrent())) return { status: 'changed-before-write', writes };
     await client.addIssueLabel(original.number, label);
     writes++;
   }
   return { status: writes ? 'updated' : 'no-change', writes };
+}
+
+// Resolve the CI run through GitHub, then bind it to one current pull request.
+export async function resolveTrustedCiPullRequest(client, event) {
+  const trigger = event?.workflow_run;
+  if (event?.action !== 'completed' || event.repository?.full_name !== TRUSTED_REPOSITORY || event.repository.id !== TRUSTED_REPOSITORY_ID ||
+      event.repository.owner?.id !== TRUSTED_OWNER_ID || event.repository.default_branch !== 'Source_Code' ||
+      !positiveInteger(trigger?.id) || !positiveInteger(trigger.workflow_id) ||
+      !positiveInteger(trigger.run_attempt) || !SHA_PATTERN.test(trigger.head_sha ?? '')) return null;
+  const run = await client.getWorkflowRun(trigger.id);
+  if (run?.id !== trigger.id || run.workflow_id !== trigger.workflow_id || run.run_attempt !== trigger.run_attempt ||
+      run.head_sha !== trigger.head_sha || run.name !== 'CI' || run.event !== 'pull_request' ||
+      run.status !== 'completed' || typeof run.conclusion !== 'string' || !run.conclusion ||
+      run.repository?.full_name !== TRUSTED_REPOSITORY || run.repository.id !== TRUSTED_REPOSITORY_ID ||
+      !positiveInteger(run.head_repository?.id) || !REPO_PATTERN.test(run.head_repository?.full_name ?? '') ||
+      !Array.isArray(run.pull_requests) || run.pull_requests.length !== 1) return null;
+  const link = run.pull_requests[0];
+  if (!positiveInteger(link?.number) || link.head?.sha !== run.head_sha ||
+      link.base?.ref !== 'Source_Code' || !SHA_PATTERN.test(link.base?.sha ?? '')) return null;
+  const workflow = await client.getWorkflow(run.workflow_id);
+  if (workflow?.id !== run.workflow_id || workflow.name !== 'CI' ||
+      workflow.path !== '.github/workflows/ci.yml' || workflow.state !== 'active') return null;
+  const pr = await client.getPullRequest(link.number);
+  if (pr?.number !== link.number || pr.state !== 'open' || !humanActor(pr.user) ||
+      pr.base?.ref !== 'Source_Code' || pr.base?.sha !== link.base.sha ||
+      pr.base?.repo?.full_name !== TRUSTED_REPOSITORY || pr.base.repo.id !== TRUSTED_REPOSITORY_ID ||
+      pr.head?.sha !== run.head_sha || pr.head?.repo?.id !== run.head_repository.id ||
+      pr.head.repo.full_name !== run.head_repository.full_name) return null;
+  const user = await client.getUser(pr.user.login);
+  if (!humanActor(user) || user.id !== pr.user.id || user.login !== pr.user.login) return null;
+  return pr;
+}
+
+export async function runVerifiedCiPullRequest(client, { feature, event, enabled, intakeEnabled, configText }) {
+  if (enabled !== true) return { status: 'disabled', writes: 0 };
+  if (!['welcome', 'labels'].includes(feature)) return { status: 'invalid-feature', writes: 0 };
+  const pr = await resolveTrustedCiPullRequest(client, event);
+  if (!pr) return { status: 'invalid-or-stale-ci-pull-request', writes: 0 };
+  const verifyCurrent = async () => {
+    const current = await resolveTrustedCiPullRequest(client, event);
+    return Boolean(current && current.number === pr.number && current.user.id === pr.user.id &&
+      current.user.login === pr.user.login && current.head.sha === pr.head.sha &&
+      current.head.repo.id === pr.head.repo.id && current.base.sha === pr.base.sha);
+  };
+  if (feature === 'welcome') {
+    return runFirstContribution(client, {
+      enabled, issueNumber: pr.number, eventType: 'workflow_run', sender: pr.user, author: pr.user,
+      intakeEnabled, verifyCurrent,
+    });
+  }
+  return runPathLabels(client, {
+    enabled, eventType: 'workflow_run', event: { action: 'completed', sender: pr.user, pull_request: pr },
+    configText, verifyCurrent,
+  });
 }
 
 export async function runStaleSweep(client, {
@@ -830,7 +890,8 @@ export class GitHubApiClient {
     if (!token) throw new Error('Required GitHub token is unavailable.');
     const url = new URL(path, this.apiUrl.href.endsWith('/') ? this.apiUrl : `${this.apiUrl.href}/`);
     const repositoryPath = `/repos/${this.repository}`;
-    if (url.origin !== this.apiUrl.origin || (url.pathname !== repositoryPath && !url.pathname.startsWith(repositoryPath + '/'))) {
+    const userLookup = method === 'GET' && /^\/users\/[A-Za-z0-9-]+$/.test(url.pathname) && !url.search;
+    if (url.origin !== this.apiUrl.origin || (!userLookup && url.pathname !== repositoryPath && !url.pathname.startsWith(repositoryPath + '/'))) {
       throw new Error('GitHub API path is outside the configured repository.');
     }
     const response = await fetch(url, {
@@ -878,6 +939,12 @@ export class GitHubApiClient {
   getRepository() { return this.request(`/repos/${this.repository}`); }
   getIssue(number) { return this.request(this.path(`issues/${number}`)); }
   getPullRequest(number) { return this.request(this.path(`pulls/${number}`)); }
+  getWorkflowRun(id) { return this.request(this.path('actions/runs/' + id)); }
+  getWorkflow(id) { return this.request(this.path('actions/workflows/' + id)); }
+  getUser(login) {
+    if (!LOGIN_PATTERN.test(login ?? '')) throw new Error('Invalid GitHub user login.');
+    return this.request('/users/' + login);
+  }
   listPullRequestFiles(number) { return this.listRest(this.path(`pulls/${number}/files`)); }
   listIssueComments(number) { return this.listRest(this.path(`issues/${number}/comments`)); }
   listIssueTimeline(number) { return this.listRest(this.path(`issues/${number}/timeline`)); }
@@ -1117,10 +1184,13 @@ function readEvent() {
 
 export function trustedCommunityContext(feature, env, event) {
   const events = {
-    intake: ['issues'], welcome: ['issues', 'pull_request_target'], labels: ['pull_request_target'],
+    intake: ['issues'], welcome: ['issues', 'workflow_run'], labels: ['workflow_run'],
     stale: ['schedule', 'workflow_dispatch'], discussion: ['discussion_comment'],
   };
-  return Boolean(events[feature]?.includes(env.GITHUB_EVENT_NAME) && env.GITHUB_REPOSITORY === TRUSTED_REPOSITORY &&
+  return Boolean(events[feature]?.includes(env.GITHUB_EVENT_NAME) &&
+    (!['welcome', 'labels'].includes(feature) || (env.GITHUB_REF_PROTECTED === 'true' &&
+      event?.repository?.id === TRUSTED_REPOSITORY_ID && event.repository.owner?.id === TRUSTED_OWNER_ID &&
+      event.repository.default_branch === 'Source_Code')) && env.GITHUB_REPOSITORY === TRUSTED_REPOSITORY &&
     env.GITHUB_REF === 'refs/heads/Source_Code' && event?.repository?.full_name === TRUSTED_REPOSITORY);
 }
 
@@ -1138,7 +1208,8 @@ export function buildAutomationTask(feature, event, env) {
       feature,
       repository,
       options: {
-        enabled: enabled && env.GTAVMM_ENABLE_FIRST_CONTRIBUTION === 'true' && event.action === 'opened',
+        enabled: enabled && env.GTAVMM_ENABLE_FIRST_CONTRIBUTION === 'true' &&
+          (env.GITHUB_EVENT_NAME === 'issues' ? event.action === 'opened' : event.action === 'completed'),
         issueNumber: event.issue?.number ?? event.pull_request?.number,
         eventType: env.GITHUB_EVENT_NAME,
         sender: event.sender,
@@ -1223,6 +1294,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   });
   let result;
   if (task.feature === 'intake') result = await runIssueIntake(client, task.options);
+  else if (['welcome', 'labels'].includes(task.feature) && env.GITHUB_EVENT_NAME === 'workflow_run') {
+    const configText = task.feature === 'labels' ? await readFile(new URL('../labeler.yml', import.meta.url), 'utf8') : undefined;
+    result = await runVerifiedCiPullRequest(client, {
+      feature: task.feature, event, enabled: task.options.enabled, intakeEnabled: task.options.intakeEnabled, configText,
+    });
+  }
   else if (task.feature === 'welcome') result = await runFirstContribution(client, task.options);
   else if (task.feature === 'labels') {
     const configText = await readFile(new URL('../labeler.yml', import.meta.url), 'utf8');
