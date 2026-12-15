@@ -126,7 +126,7 @@
     "preview_root": "Game folder: {{path}}",
     "preview_changed": "The installation mode changed. Select the package again to refresh the preview.",
     "preflight_note": "This is a snapshot. Installation checks the folder and conflicts again; reviewing these warnings does not authorize overwriting files.",
-    "preflight_conflicts": "Files identified as owned by another active mod cannot be overwritten. Existing files with no identified active owner require separate confirmation.",
+    "preflight_conflicts": "Files owned by another active mod are blocked. Existing targets are refused when automatic backup is off; automatic backup is currently under development.",
     "preflight_untracked": "Existing file with no identified active owner",
     "preflight_update": "Possible update to {{name}}, based on shared file paths only. This does not establish that the packages are related.",
     "title": "Install Mod",
@@ -145,9 +145,9 @@
     "protected_head": "Blocked: protected file",
     "protected_body": "This mod would overwrite a file that's never allowed to be touched (game executables, launchers, anti-cheat). There is no override for this.",
     "backup_cancelled": "No-backup confirmation was cancelled. Review and try again if you wish.",
-    "install_failure_file_warning": "The installation may have changed target files. If automatic backup was off, overwritten originals may not be recoverable. Check the affected files before retrying.",
+    "install_failure_file_warning": "The installation may have changed target files, and rollback may fail. Check the affected files before retrying.",
     "override_head": "Existing files need confirmation",
-    "override_body": "No active owner was identified for these files. Review them before deciding whether to overwrite.",
+    "override_body": "No active owner was identified for these files. Existing targets are refused when automatic backup is off; automatic backup is currently under development.",
     "owned_by": "owned by {{name}}",
     "override_and_install": "Override and Install",
     "cancel": "Cancel",
@@ -283,7 +283,7 @@
   },
   "modPageTools": {
     "backup_paused": "Full backup creation, listing, and restoration are under development. Existing backup files are kept.",
-    "auto_backup_paused_impact": "Automatic backup is under development. Installation and reinstallation are unavailable if a backup would be needed while it is on. You can turn it off in Backup settings after reviewing the warning.",
+    "auto_backup_paused_impact": "Automatic backup is under development. Operations requiring it are refused while it is on. When it is off, existing targets and files expected to be restored during reinstall are refused.",
     "components_title": "Components",
     "recheck_button": "Re-check",
     "component_installed": "Installed",
@@ -573,7 +573,7 @@
     "backup_auto_label": "Back up existing targets before install or reinstall overwrites",
     "backup_saved_on": "Last loaded: On",
     "backup_saved_off": "Last loaded: Off",
-    "backup_auto_help": "This controls automatic backup before an installation or reinstallation overwrites existing files. When off, the App asks before every installation or reinstallation. Overwritten originals may be unrecoverable after an installation failure or later uninstall. Full backups and the App's recycle bin are separate.",
+    "backup_auto_help": "When off, the App asks before every installation or reinstallation and refuses existing targets or files expected to be restored during reinstall. A failed reinstall may still require recovery from the recycle bin. Full backups and the recycle bin are separate.",
     "backup_preference_unavailable": "Saved preferences are unavailable or still loading.",
     "backup_change_cancelled": "This settings change was cancelled.",
     "backup_change_pending": "Waiting for the change; the switch shows the last loaded value.",
@@ -680,5 +680,5 @@
     "install_notice": "The pack files were deployed. Review the manual DLC reminders; game registration is still unverified.",
     "restore_notice": "Restoring an add-on pack restores its files. The App does not automatically edit DLC registration entries; review the manual DLC reminders afterward."
   },
-  "_signature": "OpenAI-Codex; OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_manual_dlc_ui; OpenAI-Codex_v1_removal_review; OpenAI-Codex_ui_report_review; OpenAI-Codex_Source_Code"
+  "_signature": "OpenAI-Codex; OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_manual_dlc_ui; OpenAI-Codex_v1_removal_review; OpenAI-Codex_ui_report_review; OpenAI-Codex_Source_Code; OpenAI-Codex_app_architecture"
 }

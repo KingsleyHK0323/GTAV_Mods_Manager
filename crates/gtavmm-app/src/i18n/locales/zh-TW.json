@@ -126,7 +126,7 @@
     "preview_root": "遊戲資料夾：{{path}}",
     "preview_changed": "安裝模式已改變，請重新選取套件以更新預覽。",
     "preflight_note": "這是目前狀態的快照。安裝時會重新檢查資料夾及衝突；看過警告不代表已授權覆寫檔案。",
-    "preflight_conflicts": "無法覆寫已辨識為其他啟用中模組擁有的檔案。未辨識出啟用中擁有者的既存檔案需要另行確認。",
+    "preflight_conflicts": "無法覆寫已辨識為其他啟用中模組擁有的檔案。自動備份關閉時會拒絕既有目標；自動備份目前仍在開發中。",
     "preflight_untracked": "未辨識出啟用中擁有者的既存檔案",
     "preflight_update": "依共用檔案路徑判斷，可能是「{{name}}」的更新；這不代表兩個套件確實相關。",
     "title": "安裝 Mod",
@@ -145,9 +145,9 @@
     "protected_head": "已阻擋：受保護檔案",
     "protected_body": "這個 mod 會覆寫一個永遠不允許動的檔案（遊戲執行檔、啟動器、防作弊）。這項沒有覆寫選項。",
     "backup_cancelled": "已取消不備份確認。如需繼續，請重新檢查後再試。",
-    "install_failure_file_warning": "安裝過程可能已更動目標檔案。若自動備份已關閉，遭覆寫的原始檔案可能無法還原。請在重試前檢查相關檔案。",
+    "install_failure_file_warning": "安裝過程可能已更動目標檔案，回復操作也可能失敗。請在重試前檢查相關檔案。",
     "override_head": "既存檔案需要確認",
-    "override_body": "以下檔案未辨識出啟用中的擁有者。請檢視後再決定是否覆寫。",
+    "override_body": "以下檔案未辨識出啟用中的擁有者。自動備份關閉時會拒絕既有目標；自動備份目前仍在開發中。",
     "owned_by": "擁有者：{{name}}",
     "override_and_install": "覆寫並安裝",
     "cancel": "取消",
@@ -283,7 +283,7 @@
   },
   "modPageTools": {
     "backup_paused": "完整備份的建立、列表與還原功能待開發，既有備份檔案會保留。",
-    "auto_backup_paused_impact": "自動備份功能待開發，需要自動備份且開啟時無法安裝或重新安裝；可在備份設定閱讀警告後將其關閉。",
+    "auto_backup_paused_impact": "自動備份功能仍在開發中；開啟時會拒絕需要備份的操作。關閉時會拒絕既有目標，以及重新安裝時預計還原的檔案。",
     "components_title": "元件",
     "recheck_button": "重新檢查",
     "component_installed": "已安裝",
@@ -573,7 +573,7 @@
     "backup_auto_label": "安裝或重新安裝覆寫前自動備份現有目標",
     "backup_saved_on": "上次載入：開啟",
     "backup_saved_off": "上次載入：關閉",
-    "backup_auto_help": "此選項控制安裝或重新安裝覆寫現有檔案前的自動備份。關閉後，App 會在每次安裝或重新安裝前要求確認。若安裝失敗或日後解除安裝，被覆寫的原始檔案可能無法復原。完整備份和 App 自有回收站為獨立功能。",
+    "backup_auto_help": "關閉後，App 會在每次安裝或重新安裝前要求確認，並拒絕既有目標及重新安裝時預計還原的檔案。重新安裝失敗後仍可能需要從回收站復原；完整備份與回收站是獨立功能。",
     "backup_preference_unavailable": "尚未載入已儲存的偏好，或偏好無法讀取。",
     "backup_change_cancelled": "已取消這次設定變更。",
     "backup_change_pending": "等待變更完成；開關顯示上次載入的值。",
@@ -680,5 +680,5 @@
     "install_notice": "內容包檔案已部署。請檢查手動 DLC 登記待辦；遊戲登記仍未核實。",
     "restore_notice": "還原附加內容包會還原其檔案。本程式不會自動編輯 DLC 登記項目；完成後請檢查手動 DLC 登記待辦。"
   },
-  "_signature": "OpenAI-Codex; OpenAI-Codex_manual_dlc_ui; OpenAI-Codex_v1_removal_review; OpenAI-Codex_ui_report_review; OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_Source_Code"
+  "_signature": "OpenAI-Codex; OpenAI-Codex_manual_dlc_ui; OpenAI-Codex_v1_removal_review; OpenAI-Codex_ui_report_review; OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_Source_Code; OpenAI-Codex_app_architecture"
 }

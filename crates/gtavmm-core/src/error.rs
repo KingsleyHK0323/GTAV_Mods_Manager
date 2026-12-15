@@ -26,6 +26,10 @@ pub enum CoreError {
     #[error("Backup is unavailable. This feature is under development.")]
     BackupUnavailable,
 
+    // OpenAI-Codex_app_architecture: Do not permit an unrecoverable unbacked overwrite.
+    #[error("automatic backup is disabled; refusing an existing or restored target: {path}")]
+    UnbackedOverwriteForbidden { path: PathBuf },
+
     #[error("conflict with a different mod's file: {path} (owned by mod #{owner_mod_id})")]
     ForeignConflict { path: PathBuf, owner_mod_id: i64 },
 
