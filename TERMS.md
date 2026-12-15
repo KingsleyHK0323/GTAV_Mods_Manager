@@ -1,104 +1,72 @@
 # Terms of Use
 
-_Last updated: 2026-10-25_
+_Last updated: 2026-12-14 · Terms version 2_
 
-> This document describes the terms under which you may use GTAV Mods Manager. It is
-> a plain-language summary written for players and contributors, not a substitute for
-> the license text — see [LICENSE](LICENSE) for the actual legal terms governing the
-> source code and project-authored bundled content.
+> Legal review draft. This text has not been approved for publication. Confirm the legal wording and current product facts before release.
 
-## 1. Acceptance
+## 1. Acceptance and end-user terms
 
-By downloading, installing, or using GTAV Mods Manager ("the Software"), you agree to
-these terms and to the [PolyForm Noncommercial License 1.0.0](LICENSE) governing the
-source code and project-authored bundled data and documentation. Third-party content
-retains its own license and notices.
+These terms describe use of GTAV Mods Manager (the Software), a Windows desktop application with a command-line interface (CLI). The Software does not provide project accounts or account registration.
 
-## 2. Not affiliated with Rockstar Games or Take-Two Interactive
+In the desktop graphical application, before its management interface opens, the app displays the current terms version and asks you to actively select the agreement control and continue. Acceptance of an earlier version does not count as acceptance of a later version. The accepted version is stored in local application settings on your device; it is not associated with a project account. The CLI does not implement this graphical consent screen in the reviewed version, and CLI use is not recorded as acceptance.
 
-This is an unofficial, community-built, non-commercial project. It is not developed,
-endorsed, sponsored, or affiliated with Rockstar Games, Take-Two Interactive, or any
-of their subsidiaries. "Grand Theft Auto V" and related trademarks belong to their
-respective owners; they are referenced here only to describe what this tool is
-compatible with.
+The Software's source code and project-authored materials are governed by the PolyForm Noncommercial License 1.0.0 in [LICENSE](LICENSE). This plain-language document supplements but does not replace that license. Third-party software and materials remain subject to their own licenses and notices.
 
-Take-Two has published a policy generally tolerating non-commercial, IP-respecting
-single-player mod projects (see
-[PC Single-Player Mods](https://support.rockstargames.com/articles/5NVOAYjcTomO8v6SX2k76k/pc-single-player-mods)).
-That policy is not a license, does not constitute endorsement, and may be revised or
-withdrawn at any time — it is not a guarantee.
+## 2. No affiliation with game publishers
 
-## 3. Always free, never commercial
+GTAV Mods Manager is an independent, non-commercial community project. It is not developed, endorsed, sponsored, or affiliated with Rockstar Games, Take-Two Interactive, or their subsidiaries. Grand Theft Auto V and related marks belong to their respective owners and are referenced only to describe compatibility.
 
-This project is free and will remain free. It will never sell mods, charge for
-features, or gate functionality behind a paywall or subscription. If it ever accepts
-donations, that will be through voluntary sponsorship (e.g. GitHub Sponsors), never
-tied to unlocking functionality.
+Take-Two's published policy about single-player mods is not a license or endorsement and may change.
 
-## 4. Official distribution channel
+## 3. Price and current project links
 
-The only official source for this software is
-[GitHub Releases on this repository](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases).
-We make no guarantee about the safety, integrity, or behavior of copies obtained from
-any other source (third-party mirrors, file-sharing sites, etc.) and accept no
-responsibility for any loss or damage resulting from using such copies. Each release
-includes a SHA-256 checksum — verify your download matches it.
+The Software is currently offered without a subscription or in-app purchase. As reviewed on 2026-12-14, the project has no commissions, sponsorships, paid recommendations, or gifts, and project links do not generate commissions. This limited statement records those current facts only; it is not a promise about future arrangements or a broader statement about every business or financial relationship.
 
-## 5. Your responsibility as a user
+## 4. Official distribution
 
-- **You are responsible for complying with Rockstar's own Terms of Service and EULA**
-  for GTA V and GTA Online. Bringing single-player modifications into GTA Online can
-  result in an account ban; that risk is yours, not something this tool causes or
-  controls.
-- **Automated actions require your review.** Where the Software performs an action on
-  your behalf (installing, uninstalling, enabling/disabling, or restoring a mod, or
-  any future AI-assisted automation), it is generally designed to show you a plan and
-  wait for your explicit confirmation before making changes that overwrite another
-  mod's files. You are responsible for reviewing what you approve.
-- **Mods you install are third-party content.** This tool manages the installation
-  process; it does not vet, endorse, or guarantee the safety or quality of the mod
-  content itself. Only install mods from sources you trust.
+The project's official distribution channel is [GitHub Releases](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/releases). Releases include a SHA-256 checksum file; compare a downloaded asset with its published checksum. The project does not verify copies from third-party mirrors, file-sharing sites, or other sources, and makes no guarantee about their safety, integrity, or behavior.
+
+## 5. Your responsibilities
+
+You are responsible for complying with the terms that apply to GTA V and GTA Online. Do not use single-player modifications while connected to GTA Online. The Software cannot detect or prevent every misuse.
+
+Review mods and files before installing them. The Software does not vet, endorse, or guarantee third-party mod content. When the Software presents an action for confirmation, review the displayed plan before continuing. File-writing and recovery behavior has technical limits described in the project documentation.
 
 ## 6. Prohibited uses
 
-You may not use this Software to:
+You may not use or distribute the Software for a commercial purpose not permitted by its license, circumvent game security, anti-cheat systems, or online-service protections, distribute malicious mod content, or convert or redistribute assets without the necessary rights.
 
-- Use or distribute the Software for a commercial purpose not permitted by the
-  [PolyForm Noncommercial License 1.0.0](LICENSE);
-- Circumvent game security mechanisms, anti-cheat systems, or online service
-  protections;
-- Distribute malicious mod content;
-- Use the SP→FiveM asset conversion feature (where available) on content you do not
-  have the rights to convert or redistribute.
+## 7. Warranty and liability
 
-## 7. No warranty; limitation of liability
+The Software is provided as-is, without warranty, to the fullest extent permitted by law. The license contains the applicable no-liability terms. The project does not guarantee that the Software or third-party content will be error-free or suitable for a particular purpose. This summary does not expand or replace the license.
 
-The Software is provided "as is," without warranty of any kind, to the fullest extent
-permitted by law — see the [PolyForm license](LICENSE) for its No Liability terms. In
-particular, we are not liable for damage to your game installation, save data, or
-system arising from use of the Software, including from third-party mod content it
-installs at your direction.
+## 8. Changes and discontinuation
 
-## 8. Changes to these terms
-
-We may update these terms as the Software evolves (for example, when new features are
-added). Continued use after an update constitutes acceptance of the revised terms.
-Check this file's "Last updated" date periodically.
+The project may change, suspend, or discontinue features in a future version. The desktop Software has no project account to suspend or terminate. When the terms version changes, the Software requires active acceptance of the new version before its management features are available. Continued use alone is not treated as acceptance of revised terms.
 
 ## 9. Age
 
-If you are old enough, under your local laws and platform ratings, to legally own and
-play GTA V, you are old enough to use this tool. We do not perform separate age
-verification.
+The Software does not perform age verification. Users are responsible for meeting the age requirements that apply to their use of GTA V and the Software.
 
 ## 10. Governing law
 
-These terms are governed by the laws of Taiwan, without regard to conflict-of-law
-principles.
+These terms are governed by the laws of Taiwan, without regard to conflict-of-law principles.
+
+No court or venue has been approved for this review draft.
+
+## 11. Rights and infringement reports
+
+The following are proposed intake steps for review, not an adopted legal procedure:
+
+1. Email kingsleygithub@outlook.com with the project material or page at issue, the rights you believe are affected, and a short explanation.
+2. Include only contact information and supporting details needed to assess the report. The project may ask for additional information before review.
+3. After review, the project may restrict or remove material it controls where appropriate. No action or outcome is guaranteed.
+4. To ask for reconsideration, reply to the same email thread or send a follow-up to the same address with the reason for review.
+
+These draft steps are not an established DMCA or other formal notice process. No response-time or message-retention period has been set. Do not include passwords, API keys, or unnecessary sensitive information.
 
 ## Contact
 
-Questions about these terms: open an issue on
-[this repository](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/issues).
+For questions, support, or accessibility feedback, email Kingsley at kingsleygithub@outlook.com or open a public [GitHub issue](https://github.com/KingsleyHK0323/GTAV_Mods_Manager/issues). Do not put private or sensitive information in a public issue.
 
 <!-- OpenAI-Codex -->

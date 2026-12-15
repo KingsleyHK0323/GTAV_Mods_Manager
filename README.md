@@ -12,6 +12,15 @@ For a newer numeric Windows release, update checking can select the canonical ve
 
 > **Current source status:** This note supersedes the preceding status note. The App's manual classification editing and category filtering controls are unavailable and under development. App and CLI full-backup creation, listing, and restoration are unavailable. With automatic backup enabled, installation or reinstallation is refused when a backup is detected as necessary; a clean installation with no backup needed may proceed, subject to other checks. An existing check-then-write race can still overwrite a file that appears after the check. These changes do not remove existing classification records or backup files and have not been tested. <!-- OpenAI-Codex_index_review -->
 
+<!-- OpenAI-Codex -->
+### Legal, privacy, and accessibility review draft
+
+The Windows desktop interface now shows Terms version 2 before opening management features and asks for active acceptance again when the stored version is older. The CLI does not implement this graphical consent screen. Settings includes a keyboard-accessible About section with the current package version, project-authored license name, local English and Traditional Chinese legal text, and a lazily displayed plain-text third-party notice file.
+
+Terms and privacy documents are review drafts and have not been approved for publication. They describe the reviewed local data, user-requested GitHub lookups, optional AI data flows, OS credential storage, log rotation and cleanup checks, and private contact routes without promising retention periods or outcomes. The UI changes have not been accepted on a Windows device or against an accessibility conformance standard.
+
+The source-level attribution review matched all 593 Cargo registry archives to the current lockfile checksums and verified 14 non-development npm package name/version pairs. Forty-three Cargo packages had no primary license file under the review's root-file or declared-file rules; supplemental AUTHORS or COPYRIGHT notices are included where found but do not establish the complete license. Lockfiles and source archives do not establish which dependencies are present in a packaged executable or installer; final package and license review remains open.
+
 <!-- OpenAI-Codex; OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_ui_report_review; OpenAI-Codex_log_isolation_review; OpenAI-Codex_Source_Code -->
 ### App install page metadata (source-only)
 The Legacy App install source keeps the original parent INSERT with a NULL mode. It updates and checks page metadata in the same transaction after the existing file-row and success-event INSERT operations and the manual DLC settlement call, before commit. If a database operation and statement finalization fail together, the secondary finalization error may be lost.

@@ -55,7 +55,8 @@ pub fn save(conn: &Connection, settings: &UserSettings) -> CoreResult<()> {
 /// The terms version the application currently ships. Bumping this is what makes
 /// the gate ask again after the text has materially changed; leaving it alone
 /// means an existing acceptance still stands.
-pub const CURRENT_TERMS_VERSION: &str = "1";
+// OpenAI-Codex: Require renewed active acceptance for legal review version 2.
+pub const CURRENT_TERMS_VERSION: &str = "2";
 
 /// Whether the accepted version matches what the application is showing now.
 pub fn has_accepted_current_terms(settings: &UserSettings) -> bool {
@@ -103,11 +104,11 @@ mod tests {
         // again, instead of passing silently on stale consent.
         let conn = crate::db::open_in_memory().unwrap();
         let mut settings = load(&conn).unwrap();
-        settings.terms_accepted_version = Some("0".to_string());
+        settings.terms_accepted_version = Some("1".to_string());
         save(&conn, &settings).unwrap();
 
         let reloaded = load(&conn).unwrap();
-        assert_eq!(reloaded.terms_accepted_version.as_deref(), Some("0"));
+        assert_eq!(reloaded.terms_accepted_version.as_deref(), Some("1"));
         assert!(!has_accepted_current_terms(&reloaded));
 
         settings.terms_accepted_version = Some(CURRENT_TERMS_VERSION.to_string());

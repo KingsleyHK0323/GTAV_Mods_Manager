@@ -1185,7 +1185,96 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 }
 .agree-check[aria-checked="true"] { background: var(--success-soft); border-color: var(--success); color: var(--success); }
 .agree-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.agree-label { font-size: var(--fs-sm); font-weight: 500; cursor: pointer; }
+.agree-label { position: relative; display: flex; align-items: center; font-size: var(--fs-sm); font-weight: 500; cursor: pointer; padding-left: 32px; }
+.agree-label .agree-check { position: absolute; left: 0; top: 50%; transform: translateY(-50%); pointer-events: none; font-size: 18px; font-weight: 700; }
+.agree-checkbox-input { position: absolute; left: 0; top: 50%; width: 24px; height: 24px; margin: 0; opacity: 0; transform: translateY(-50%); cursor: pointer; }
+.agree-checkbox-input:focus-visible + .agree-check { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* OpenAI-Codex: Scope legal-gate reflow and focus visibility to this screen. */
+.terms-gate .fullscreen-inner { min-width: 0; }
+.terms-gate-shell { height: min(430px, 56vh); }
+.terms-gate-applicability-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.terms-gate-continue { margin-left: auto; }
+.terms-full-document-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: min(50vh, 560px);
+}
+.terms-gate-shell[data-full-document-open="true"] { height: auto; min-height: 0; overflow: visible; }
+.terms-gate-shell[data-full-document-open="true"] .split-body { flex: 0 0 auto; height: auto; min-height: 0; }
+.terms-gate-shell[data-full-document-open="true"] .split-scroll {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+}
+.terms-gate-shell[data-full-document-open="true"] .terms-full-document-text { max-height: none; overflow: visible; }
+.terms-gate .terms-full-document summary:focus-visible,
+.terms-gate .agree-checkbox-input:focus-visible + .agree-check,
+.terms-gate .terms-gate-continue:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-legal-about { padding: var(--card-pad); margin-bottom: var(--gap); }
+.settings-legal-about > summary { cursor: pointer; font-weight: 650; }
+.settings-legal-about > summary:focus-visible,
+.settings-legal-about .settings-legal-actions button:focus-visible,
+.settings-legal-contact a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-legal-about-body { margin-top: var(--space-3); }
+.settings-legal-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.settings-legal-contact { margin-top: var(--space-3); overflow-wrap: anywhere; }
+.settings-legal-document { margin-top: var(--space-4); }
+.settings-legal-text {
+  max-height: min(55vh, 620px);
+  overflow: auto;
+  padding: var(--space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+}
+
+@media (max-width: 867px), (max-height: 560px) {
+  .terms-gate { padding: var(--space-3) var(--space-4); }
+  .terms-gate .fullscreen-inner { width: 100%; }
+  .terms-gate .page-head { margin-bottom: var(--space-3); }
+  .terms-gate-shell { display: flex; flex-direction: column; height: min(60vh, 400px); min-height: 200px; }
+  .terms-gate-shell .split-side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    flex: 0 0 auto;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: var(--space-2) var(--card-pad);
+  }
+  .terms-gate-shell .page-tabs { margin: 0 !important; }
+  .terms-gate-applicability { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+  .terms-gate-applicability-label { margin: 0 !important; }
+  .terms-gate-applicability-list { flex-direction: row; flex-wrap: wrap; gap: var(--space-1); }
+  .terms-gate-applicability-list .mini-mode { padding: var(--space-1) var(--space-2); }
+  .terms-gate-shell .split-body { flex: 1 1 auto; height: auto; }
+  .terms-gate-shell .split-scroll { padding-top: var(--space-3); padding-bottom: var(--space-3); }
+  .terms-gate-shell .split-foot { flex-direction: column; align-items: stretch; gap: var(--space-2); padding: var(--space-3) var(--card-pad); }
+  .terms-gate-shell .split-foot .agree-label { flex: 0 0 auto; min-width: 0; width: 100%; }
+  .terms-gate-shell .terms-gate-continue { width: 100%; margin-left: 0; justify-content: center; white-space: normal; }
+}
+
+@media (max-width: 400px) and (max-height: 500px) {
+  .terms-gate-shell { height: auto; min-height: 0; overflow: visible; }
+  .terms-gate-shell .split-body { flex: 0 0 auto; height: auto; min-height: 0; }
+  .terms-gate-shell .split-scroll { flex: 0 0 auto; height: min(42vh, 180px); min-height: 140px; max-height: none; }
+}
+
+@media (forced-colors: active) {
+  .terms-gate .agree-check { border-color: ButtonText; background: Canvas; color: Canvas; }
+  .terms-gate .agree-check[aria-checked="true"] { border-color: Highlight; color: Highlight; }
+  .terms-gate .terms-full-document summary:focus-visible,
+  .terms-gate .agree-checkbox-input:focus-visible + .agree-check,
+  .terms-gate .terms-gate-continue:focus-visible,
+  .settings-legal-about > summary:focus-visible,
+  .settings-legal-about .settings-legal-actions button:focus-visible,
+  .settings-legal-contact a:focus-visible { outline-color: Highlight; }
+}
 
 .detect-card {
   display: flex; align-items: center; gap: var(--space-4);
