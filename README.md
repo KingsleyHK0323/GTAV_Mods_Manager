@@ -335,7 +335,9 @@ Dependabot checks Cargo, npm and Actions weekly. `GTAVMM_ENABLE_DEPENDABOT_AUTO_
 
 Stable release drafts include a paginated commit and merged-PR title list alongside the Windows installers, checksums and GitHub notes. The owner can use [Acceptance review draft](.github/workflows/review-draft.yml) with `GTAVMM_ENABLE_REVIEW_DRAFT` and the exact protected commit to verify the unsigned three-platform files, titles and checksums in an unpublished draft. The workflow neither pushes a tag nor publishes the desktop application.
 
-The [release asset verifier](packages/release-asset-audit/README.md) has its own npm package and GHCR image. Its [publisher](.github/workflows/publish-release-audit.yml) defaults to a dry run. Protected jobs verify the source revision, npm archive integrity and GHCR image configuration for the selected destinations. [Release signals and optional integrations](.github/examples/README.md) are separate from package publication.
+The [release asset verifier](packages/release-asset-audit/README.md) has its own npm package and GHCR image. Its [publisher](.github/workflows/publish-release-audit.yml) defaults to a dry run. Protected jobs verify the source revision, npm archive integrity and GHCR image configuration for the selected destinations. [Unregistered integration examples](.github/examples/README.md) are separate from package publication.
+
+Cross-repository release delivery is not configured for this single-repository setup. The registered [release verifier](.github/workflows/release-dispatch.yml) is an owner-only, read-only check of the fixed published beta against the current protected `Source_Code` revision. It does not read a receiver credential or contact another repository. <!-- OpenAI-Codex -->
 
 <!-- gtavmm-latest-release:start -->
 ### Latest published release

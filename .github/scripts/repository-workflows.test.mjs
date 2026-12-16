@@ -397,39 +397,26 @@ test('only opt-in Project V2 synchronization can access the project credential',
   }
 });
 
-test('verification signals stay public and only explicitly enabled direct delivery receives destination secrets', async () => {
+test('release verification is owner-only, read-only, fixed to the published beta, and receiver-free', async () => {
   const text = await workflow('release-dispatch.yml');
   onlyReadPermissions(text);
-  assert.match(text, /^on:\n  release:\n    types: \[published\]\n  workflow_dispatch:/m);
-  assert.match(text, /default: verify\n        options: \[verify, dispatch\]/);
-  const [header, signal, notify] = text.split(/^  (?:signal|notify):\n/m);
-  assert.deepEqual([...text.split(/^jobs:\n/m)[1].matchAll(/^  ([\w-]+):/gm)].map(m => m[1]), ['signal', 'notify']);
-  assert.match(signal, /^    name: Verify release signal$/m);
-  assert.match(signal, /^      - name: Verify published release and Source_Code$/m);
-  assert.doesNotMatch(header + signal, /environment:|secrets\b|DESTINATION|GTAVMM_RELEASE_DISPATCH_TOKEN/);
-  for (const [job, mode, comparison] of [[signal, 'verify', '=='], [notify, 'dispatch', '!=']]) {
-    const gate = /^    if: >-\n((?:      [^\n]+\n)+)/m.exec(job)?.[1]?.trim().replace(/\s+/g, ' ');
-    trustedRepository(gate);
-    assert.ok(gate.includes("inputs.release_tag == 'v1.0.0-beta' && inputs.mode == '" + mode + "') || " +
-      "(github.event_name == 'release' && github.event.action == 'published' && github.ref_type == 'tag' && " +
-      "github.event.release.draft == false && github.event.release.prerelease == false && " +
-      "vars.RELEASE_DISPATCH_SIGNAL_ENABLED " + comparison + " 'true'))"));
-    trustedSteps(job, ['release-dispatch/send-release-dispatch.mjs']);
-    assert.match(job, /GTAVMM_CHECKOUT_SHA: \$\{\{ steps\.source\.outputs\.commit \}\}\n          GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
-    assert.equal((job.match(/github\.token/g) || []).length, 1);
-    assert.doesNotMatch(job, /continue-on-error|^        if:/m);
-  }
-  assert.match(notify, /^    environment: release-dispatch$/m);
-  assert.match(notify, /vars\.RELEASE_DISPATCH_ENABLED == 'true' &&\n      vars\.RELEASE_DISPATCH_TRUSTED_DESTINATION_OWNER == 'KingsleyHK0323' &&/);
-  const delivery = notify.split(/^      - /m).at(-1);
-  const keys = ['RELEASE_DISPATCH_DESTINATION_REPOSITORY', 'RELEASE_DISPATCH_DESTINATION_ID',
-    'RELEASE_DISPATCH_ALLOWED_DESTINATIONS', 'RELEASE_DISPATCH_ALLOWED_DESTINATION_ID', 'GTAVMM_RELEASE_DISPATCH_TOKEN'];
-  assert.equal((text.match(/\bsecrets\b/g) || []).length, keys.length);
-  for (const key of keys) {
-    assert.equal(text.split(key).length - 1, 2, key + ' must only be bound from an environment secret');
-    assert.ok(delivery.includes(key + ': ${{ secrets.' + key + ' }}\n'));
-  }
-  assert.match(delivery, /run: node \.github\/scripts\/release-dispatch\/send-release-dispatch\.mjs/);
+  const gate = singleJob(text, ['workflow_dispatch'], 'verify');
+  for (const requirement of [
+    "github.repository_id == '1261155644'",
+    "github.repository_owner_id == '157894869'",
+    "github.event.repository.default_branch == 'Source_Code'",
+    "github.ref == 'refs/heads/Source_Code' && github.ref_protected",
+    "github.actor == 'KingsleyHK0323'",
+    "github.triggering_actor == 'KingsleyHK0323'",
+    "inputs.release_tag == 'v1.0.0-beta'",
+  ]) assert.ok(gate.includes(requirement), 'missing trusted release verification gate: ' + requirement);
+  assert.match(text, /default: v1\.0\.0-beta\n        options: \[v1\.0\.0-beta\]/);
+  assert.match(text, /GTAVMM_CHECKOUT_SHA: \$\{\{ steps\.source\.outputs\.commit \}\}/);
+  assert.match(text, /GTAVMM_API_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(text, /run: node \.github\/scripts\/release-dispatch\/send-release-dispatch\.mjs/);
+  trustedSteps(text, ['release-dispatch/send-release-dispatch.mjs']);
+  assert.doesNotMatch(text, /^  (?:release|push|repository_dispatch):/m);
+  assert.doesNotMatch(text, /environment:|secrets\.|RELEASE_DISPATCH_|DESTINATION|notify:|signal:/i);
 });
 
 async function repositoryDigest(relativePath) {

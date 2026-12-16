@@ -115,15 +115,15 @@ test('CODEOWNERS must match the observed base revision, routes and write access'
   }
 });
 
-test('optional integrations remain restricted to one gated workflow each and one separate receiver', async () => {
+test('the registered workflows do not enable repository dispatch or release delivery', async () => {
   const registered = await readdir(new URL('../workflows/', import.meta.url));
   for (const file of registered.filter(file => /\.ya?ml$/.test(file))) {
     const workflow = await read('workflows/' + file);
     assert.doesNotMatch(workflow, /^\s*repository_dispatch:/m);
-    if (file !== 'release-dispatch.yml') assert.doesNotMatch(workflow, /RELEASE_DISPATCH_(?:SIGNAL_)?ENABLED/);
+    assert.doesNotMatch(workflow, /RELEASE_DISPATCH_(?:SIGNAL_)?ENABLED/);
     if (file !== 'community-project-sync.yml') assert.doesNotMatch(workflow, /GTAVMM_ENABLE_PROJECT_SYNC/);
   }
-  for (const file of ['release-dispatch', 'community-project-sync']) {
+  for (const file of ['community-project-sync']) {
     const workflow = await read('workflows/' + file + '.yml');
     assert.equal(workflow.replaceAll('\r\n', '\n'),
       (await read('examples/' + file + '.yml.example')).replaceAll('\r\n', '\n'));
@@ -151,26 +151,23 @@ test('optional integrations remain restricted to one gated workflow each and one
   }
 });
 
-test('a verified public notice requires its own isolated job and release opt-in', async () => {
+test('the registered beta release workflow is owner-only, read-only and receiver-free', async () => {
   const sender = (await read('workflows/release-dispatch.yml')).replaceAll('\r\n', '\n');
-  const [header, jobs] = sender.split('\njobs:\n');
-  const [signal, direct] = jobs.split('\n  notify:\n');
-  assert.match(header, /run-name: >-\n/);
-  assert.ok(header.includes("format('GTAVMM notice {0}', github.event.release.tag_name || inputs.release_tag)"));
-  assert.match(header, /inputs\.mode == 'verify' && inputs\.release_tag == 'v1\.0\.0-beta'/);
-  assert.match(header, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true'/);
-  assert.match(signal, /^  signal:\n    name: Verify release signal\n/);
-  assert.match(signal, /- name: Verify published release and Source_Code\n/);
-  assert.match(signal, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED == 'true'/);
-  assert.match(signal, /RELEASE_DISPATCH_SIGNAL_ENABLED: \$\{\{ vars\.RELEASE_DISPATCH_SIGNAL_ENABLED \}\}/);
-  assert.doesNotMatch(signal, /secrets\.|environment:|DESTINATION|GTAVMM_RELEASE_DISPATCH_TOKEN|RELEASE_DISPATCH_ENABLED/);
-  assert.match(direct, /vars\.RELEASE_DISPATCH_SIGNAL_ENABLED != 'true'/);
-  assert.match(direct, /inputs\.mode == 'dispatch'/);
-  for (const key of ['DESTINATION_REPOSITORY', 'DESTINATION_ID', 'ALLOWED_DESTINATIONS', 'ALLOWED_DESTINATION_ID']) {
-    const setting = 'RELEASE_DISPATCH_' + key;
-    assert.ok(direct.includes(setting + ': $' + '{{ secrets.' + setting + ' }}'));
-    assert.ok(!sender.includes('vars.' + setting));
-  }
+  assert.match(sender, /^name: Verify published beta release$/m);
+  assert.match(sender, /^  workflow_dispatch:$/m);
+  assert.match(sender, /default: v1\.0\.0-beta\n        options: \[v1\.0\.0-beta\]/);
+  assert.match(sender, /^permissions:\n  contents: read$/m);
+  assert.match(sender, /github\.repository == 'KingsleyHK0323\/GTAV_Mods_Manager'/);
+  assert.match(sender, /github\.repository_id == '1261155644'/);
+  assert.match(sender, /github\.repository_owner_id == '157894869'/);
+  assert.match(sender, /github\.ref == 'refs\/heads\/Source_Code' && github\.ref_protected/);
+  assert.match(sender, /github\.actor == 'KingsleyHK0323'/);
+  assert.match(sender, /github\.triggering_actor == 'KingsleyHK0323'/);
+  assert.match(sender, /inputs\.release_tag == 'v1\.0\.0-beta'/);
+  assert.match(sender, /GTAVMM_API_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(sender, /run: node \.github\/scripts\/release-dispatch\/send-release-dispatch\.mjs/);
+  assert.doesNotMatch(sender, /^\s*(release|push|repository_dispatch):/m);
+  assert.doesNotMatch(sender, /RELEASE_DISPATCH_|DESTINATION|secrets\.|environment:|\b(write|notify|dispatch):/i);
 });
 
 test('dispatch templates gate both sides and share the stable payload contract', async () => {

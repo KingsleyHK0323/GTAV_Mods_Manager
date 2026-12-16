@@ -21,11 +21,11 @@ The command `node .github/scripts/governance-policy.mjs` exits with 0 for all ch
 
 ## Release notifications across repositories
 
-The [registered sender](../workflows/release-dispatch.yml) validates the published release and current source before completing a signal. With `RELEASE_DISPATCH_SIGNAL_ENABLED=true`, a published, non-draft, non-prerelease version can produce a `GTAVMM notice <tag>` run. The owner can verify the original published beta on the current `Source_Code` commit without a recipient credential.
+The [registered release workflow](../workflows/release-dispatch.yml) is an owner-only, read-only verifier for the fixed published beta on the current protected `Source_Code` revision. It does not create a signal or contact another repository.
 
-A polling receiver should verify the source repository, workflow path, event, ref, release metadata and successful verification job and step before dispatching a local `gtavmm.release-published` event. A title or digest alone cannot authenticate a sender. The payload contains the tag ref, version and deterministic event ID. Keep the destination identity and receipt history in the destination repository.
+A cross-repository receiver pattern is not configured in this single-repository setup. No receiver repository, polling dependency, release signal or destination credential is part of the active workflow.
 
-The [sender example](release-dispatch.yml.example) and [receiver example](repository-dispatch-receiver.yml.example) also describe an optional direct path. Leave it disabled when using signals. Direct delivery requires an approved environment, a destination-scoped credential and matching name, owner and numeric identity checks. The direct receiver validates a different sender identity from a polling receiver. A validation event performs no release or deployment.
+The [sender example](release-dispatch.yml.example) and [receiver example](repository-dispatch-receiver.yml.example) are unregistered historical templates only. Enabling any cross-repository flow would require a separate decision and validation in the receiving repository; these examples do not represent an active integration. <!-- OpenAI-Codex -->
 
 ## Projects V2
 
