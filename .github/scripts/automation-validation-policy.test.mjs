@@ -47,7 +47,7 @@ const actionsByWorkflow = {
   'dependabot-auto-merge': [checkout, node],
   'publish-release-audit': [checkout, node, upload, node, 'actions/download-artifact'],
   release: [checkout, localCi, localNotes, checkout, rust, 'Swatinem/rust-cache', node, 'tauri-apps/tauri-action', upload, node],
-  'release-dispatch': [checkout, node, checkout, node],
+  'release-dispatch': [checkout, node],
   'release-notes-preview': [checkout, node, upload],
   'repo-automation-validation': [checkout, node, checkout, node, upload],
   'review-draft': [localCi, localNotes, localBuild, node],
